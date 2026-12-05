@@ -9,31 +9,23 @@ commit = "c122db2140a329a63b1d4f1d6ac02c7870b0d750"     # the full commit SHA of
 license = "MIT"
 url = "https://github.com/Propaganistas/Laravel-Disposable-Email"
 
-[environment]
-# The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
-image = "dunglas/frankenphp:1.13.1-php8.5-bookworm@sha256:0e36938ef0ec00d872c1cbadecf3fdcea15e445b9d86e0f2fc8ab07ed17686de"
-php = "8.5"
-
-[environment.packages]
-"propaganistas/laravel-disposable-email" = "3.0.1"
-
-[regenerate]
-setup = "install-php-extensions @composer >/dev/null"
-command = "conformance/generate.sh"
-outputs = ["conformance/fixtures"]
-
+# The fixtures come from their owner, the Rust port of the same PHP package: it pins the PHP
+# environment and regenerates them. `scripts/kit parity sync` copies them into `path` and the
+# owner's count here; `kit ci` checks that the copy equals the owner's files at that commit.
+# The ability ids below are the owner's.
 [fixtures]
-count = 0
-source = "self"
+count = 105
+source = "github.com/bowerbird-si/laravel-rust-disposable-domains@73c658b7e9ed63e953fbfca1613bcec466f3fb99:conformance/fixtures"
+path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-05
 
 # One row per upstream ability. The Rust port owns the fixtures and the ids; this port uses the
 # same ids and pins the owner's fixtures with `scripts/kit parity sync`.
 # A covered row names specific tests or cases: `check_test.go::TestIsDisposable/listed`,
-# `testdata/conformance/cases/rule.json#rule-quoted-local-part`.
+# `testdata/conformance/matching.json#matching-exact-yopmail`.
 # A row is covered when the port gives PHP's answer for the inputs the PHP package documents and
 # tests; each deliberate difference has its own diverged row once the fixture owner adds it.
 
@@ -61,7 +53,8 @@ tests = ["fetch_test.go::TestFetch", "fetch_test.go::TestNewDefaultFetcherReject
 [[ability]]
 id = "disposable.config.storage"
 upstream = "storage (default: storage_path('framework/disposable_domains.json'))"
-status = "planned"
+status = "covered"
+tests = ["laraveldisposable/package_test.go::TestRegisterReadsTheEnvironment/defaults", "laraveldisposable/package_test.go::TestRegisterReadsTheEnvironment/variables"]
 core = true
 
 [[ability]]
@@ -81,19 +74,29 @@ tests = ["check_test.go::TestIsDisposable/subdomain off", "check_test.go::TestIs
 [[ability]]
 id = "disposable.config.cache_enabled"
 upstream = "cache.enabled (default: true)"
-status = "planned"
+status = "covered"
+tests = [
+  "laraveldisposable/package_test.go::TestCacheBridge",
+  "testdata/conformance/storage_cache.json#cache-disabled-skips-cache",
+]
 core = false
 
 [[ability]]
 id = "disposable.config.cache_store"
 upstream = "cache.store (default: 'default')"
-status = "planned"
+status = "covered"
+tests = [
+  "laraveldisposable/package_test.go::TestUpdateCommand",
+  "laraveldisposable/package_test.go::TestUpdateCommandFailures/cache that cannot be resolved",
+  "testdata/conformance/storage_cache.json#cache-named-store",
+]
 core = false
 
 [[ability]]
 id = "disposable.config.cache_key"
 upstream = "cache.key (default: 'disposable_email:domains')"
-status = "planned"
+status = "covered"
+tests = ["laraveldisposable/package_test.go::TestRegisterReadsTheEnvironment/variables", "laraveldisposable/package_test.go::TestCacheBridge"]
 core = false
 
 [[ability]]
@@ -108,21 +111,36 @@ id = "disposable.domains.bundled"
 upstream = "Bundled domains.json, used when the storage file does not exist"
 status = "covered"
 core = true
-tests = ["data_test.go::TestBundledMatchesProvenance", "check_test.go::TestBundledList", "load_test.go::TestLoadOrder/bundled without a storage file"]
+tests = [
+  "data_test.go::TestBundledMatchesProvenance",
+  "check_test.go::TestBundledList",
+  "load_test.go::TestLoadOrder/bundled without a storage file",
+  "testdata/conformance/matching.json#matching-bundled-summary",
+]
 
 [[ability]]
 id = "disposable.domains.is_disposable"
 upstream = "DisposableDomains::isDisposable(string $email, bool $checkMx = false)"
 status = "covered"
 core = true
-tests = ["check_test.go::TestIsDisposable", "domain_test.go::TestEmailDomain", "fuzz_test.go::FuzzIsDisposable"]
+tests = [
+  "check_test.go::TestIsDisposable",
+  "domain_test.go::TestEmailDomain",
+  "fuzz_test.go::FuzzIsDisposable",
+  "testdata/conformance/matching.json#matching-exact-yopmail",
+  "testdata/conformance/matching.json#matching-quoted-at-in-local-part",
+]
 
 [[ability]]
 id = "disposable.domains.is_not_disposable"
 upstream = "DisposableDomains::isNotDisposable(string $email, bool $checkMx = false)"
 status = "covered"
 core = true
-tests = ["check_test.go::TestIsDisposable/listed", "check_test.go::TestIsDisposable/not listed"]
+tests = [
+  "check_test.go::TestIsDisposable/listed",
+  "check_test.go::TestIsDisposable/not listed",
+  "testdata/conformance/matching.json#matching-exact-gmail-clean",
+]
 
 [[ability]]
 id = "disposable.domains.is_indisposable"
@@ -136,21 +154,38 @@ id = "disposable.domains.subdomains"
 upstream = "Label-boundary subdomain matching, with and without include_subdomains"
 status = "covered"
 core = true
-tests = ["check_test.go::TestIsDisposable/subdomain on", "check_test.go::TestIsDisposable/public suffix listed off", "fuzz_test.go::FuzzIsDisposable"]
+tests = [
+  "check_test.go::TestIsDisposable/subdomain on",
+  "check_test.go::TestIsDisposable/public suffix listed off",
+  "fuzz_test.go::FuzzIsDisposable",
+  "testdata/conformance/matching.json#matching-unlisted-subdomain-enabled",
+]
 
 [[ability]]
 id = "disposable.domains.whitelist"
 upstream = "Whitelisted domains are removed from the list, and their unlisted subdomains pass"
 status = "covered"
 core = true
-tests = ["check_test.go::TestIsDisposable/whitelist parent allows other subdomains", "check_test.go::TestIsDisposable/whitelist parent still rejects a listed subdomain", "load_test.go::TestWhitelistAppliesToEverySource"]
+tests = [
+  "check_test.go::TestIsDisposable/whitelist parent allows other subdomains",
+  "check_test.go::TestIsDisposable/whitelist parent still rejects a listed subdomain",
+  "load_test.go::TestWhitelistAppliesToEverySource",
+  "testdata/conformance/matching.json#matching-whitelist-exact",
+  "testdata/conformance/matching.json#matching-whitelist-uppercase-entry",
+]
 
 [[ability]]
 id = "disposable.domains.mx_inspection"
 upstream = "MX targets are resolved, lowercased, deduplicated and matched at label boundaries"
 status = "covered"
 core = true
-tests = ["mx_test.go::TestCheckMX", "mx_test.go::TestCheckMXFailsOpen", "mx_test.go::TestCheckMXResolverSeesASCIIName"]
+tests = [
+  "mx_test.go::TestCheckMX",
+  "mx_test.go::TestCheckMXFailsOpen",
+  "mx_test.go::TestCheckMXResolverSeesASCIIName",
+  "testdata/conformance/mx.json#mx-front-domain-matches-mx-exact",
+  "testdata/conformance/mx.json#mx-whitelisted-email-with-disposable-mx",
+]
 
 [[ability]]
 id = "disposable.domains.mx_memoization"
@@ -217,21 +252,36 @@ id = "disposable.storage.load"
 upstream = "getFromStorage(): the storage file, else the bundled list, minus the whitelist"
 status = "covered"
 core = true
-tests = ["load_test.go::TestLoadOrder", "load_test.go::TestInvalidStorageFallsBackToBundled", "check_test.go::TestDirectoryAsStorageUsesBundledList"]
+tests = [
+  "load_test.go::TestLoadOrder",
+  "load_test.go::TestInvalidStorageFallsBackToBundled",
+  "check_test.go::TestDirectoryAsStorageUsesBundledList",
+  "testdata/conformance/storage_cache.json#storage-load-precedence-over-bundled",
+  "testdata/conformance/storage_cache.json#storage-corrupt-json-error",
+]
 
 [[ability]]
 id = "disposable.storage.save"
 upstream = "DisposableDomains::saveToStorage(array $domains)"
 status = "covered"
 core = true
-tests = ["store_test.go::TestSaveToStorage", "store_test.go::TestSaveToStorageRefusesInvalidLists", "store_test.go::TestSaveToStorageWriteFailureKeepsTheOldFile"]
+tests = [
+  "store_test.go::TestSaveToStorage",
+  "store_test.go::TestSaveToStorageRefusesInvalidLists",
+  "store_test.go::TestSaveToStorageWriteFailureKeepsTheOldFile",
+  "testdata/conformance/storage_cache.json#storage-save-writes-file-and-evicts-cache",
+]
 
 [[ability]]
 id = "disposable.storage.flush"
 upstream = "DisposableDomains::flushStorage()"
 status = "covered"
 core = false
-tests = ["load_test.go::TestFlushStorageReloads", "check_test.go::TestDirectoryAsStorageUsesBundledList"]
+tests = [
+  "load_test.go::TestFlushStorageReloads",
+  "check_test.go::TestDirectoryAsStorageUsesBundledList",
+  "testdata/conformance/storage_cache.json#storage-flush-missing-is-noop",
+]
 
 [[ability]]
 id = "disposable.storage.get_path"
@@ -253,14 +303,18 @@ id = "disposable.cache.load"
 upstream = "getFromCache(): a cached non-empty array is used as the list"
 status = "covered"
 core = false
-tests = ["load_test.go::TestLoadOrder/cache first", "load_test.go::TestCacheReadError"]
+tests = [
+  "load_test.go::TestLoadOrder/cache first",
+  "load_test.go::TestCacheReadError",
+  "testdata/conformance/storage_cache.json#cache-load-precedence-over-storage",
+]
 
 [[ability]]
 id = "disposable.cache.save"
 upstream = "DisposableDomains::saveToCache(?array $domains = null)"
 status = "diverged"
 core = false
-reason = "The Laravel for Go cache has no entry without an expiry, so a saved list lives 30 days (DefaultCacheTTL) instead of forever; a load refills it when it is gone."
+reason = "The Laravel for Go cache has no entry without an expiry, so a saved list lives 30 days (DefaultCacheTTL) instead of until the next update; after that the list comes from the storage file or the bundled list."
 tests = ["store_test.go::TestSaveToCacheAndFlushCache", "store_test.go::TestSaveToStorage"]
 
 [[ability]]
@@ -268,14 +322,22 @@ id = "disposable.cache.flush"
 upstream = "DisposableDomains::flushCache()"
 status = "covered"
 core = false
-tests = ["store_test.go::TestSaveToCacheAndFlushCache", "store_test.go::TestSaveToStorageWithoutStoragePath"]
+tests = [
+  "store_test.go::TestSaveToCacheAndFlushCache",
+  "store_test.go::TestSaveToStorageWithoutStoragePath",
+  "testdata/conformance/storage_cache.json#cache-save-and-flush",
+]
 
 [[ability]]
 id = "disposable.cache.invalid_recovery"
 upstream = "A string or empty cache value is flushed and the list is loaded from storage"
 status = "covered"
 core = false
-tests = ["load_test.go::TestInvalidCacheValueIsForgotten"]
+tests = [
+  "load_test.go::TestInvalidCacheValueIsForgotten",
+  "testdata/conformance/storage_cache.json#cache-invalid-string-recovered",
+  "testdata/conformance/storage_cache.json#cache-empty-array-recovered",
+]
 
 [[ability]]
 id = "disposable.cache.get_key"
@@ -297,19 +359,37 @@ id = "disposable.fetcher.contract"
 upstream = "Contracts\\Fetcher::handle($url): array"
 status = "covered"
 core = false
-tests = ["fetch_test.go::TestFetch", "fetch_test.go::TestUpdateFailurePreservesStorage"]
+tests = [
+  "fetch_test.go::TestFetch",
+  "fetch_test.go::TestUpdateFailurePreservesStorage",
+  "testdata/conformance/fetcher_command.json#command-update-custom-fetcher",
+]
 
 [[ability]]
 id = "disposable.fetcher.default"
 upstream = "Fetcher\\DefaultFetcher::handle($url)"
 status = "covered"
 core = true
-tests = ["fetch_test.go::TestDefaultFetcherHTTP", "fetch_test.go::TestDefaultFetcherFile", "list_test.go::TestParse", "list_test.go::FuzzParse"]
+tests = [
+  "fetch_test.go::TestDefaultFetcherHTTP",
+  "fetch_test.go::TestDefaultFetcherFile",
+  "list_test.go::TestParse",
+  "list_test.go::FuzzParse",
+  "testdata/conformance/fetcher_command.json#fetcher-default-valid-local",
+  "testdata/conformance/fetcher_command.json#fetcher-default-invalid-json",
+]
 
 [[ability]]
 id = "disposable.command.update"
 upstream = "php artisan disposable:update"
-status = "planned"
+status = "covered"
+tests = [
+  "laraveldisposable/package_test.go::TestUpdateCommand",
+  "laraveldisposable/package_test.go::TestUpdateCommandFailures",
+  "laraveldisposable/example_test.go::Example_update",
+  "testdata/conformance/fetcher_command.json#command-update-single-source",
+  "testdata/conformance/fetcher_command.json#command-update-overwrites-existing-storage",
+]
 core = true
 
 [[ability]]
@@ -317,31 +397,57 @@ id = "disposable.command.update_multi_source"
 upstream = "disposable:update with several sources"
 status = "covered"
 core = false
-tests = ["fetch_test.go::TestUpdate", "fetch_test.go::TestFetch"]
+tests = [
+  "fetch_test.go::TestUpdate",
+  "fetch_test.go::TestFetch",
+  "testdata/conformance/fetcher_command.json#command-update-multiple-sources-merged",
+]
 
 [[ability]]
 id = "disposable.command.update_failure_preserves_storage"
 upstream = "disposable:update leaves the stored list untouched when a fetch fails"
 status = "covered"
 core = false
-tests = ["fetch_test.go::TestUpdateFailurePreservesStorage"]
+tests = [
+  "fetch_test.go::TestUpdateFailurePreservesStorage",
+  "testdata/conformance/fetcher_command.json#command-update-second-source-fails-preserves-storage",
+]
 
 [[ability]]
 id = "disposable.rule.validate"
 upstream = "Indisposable::validate(): a disposable address fails"
-status = "planned"
+status = "covered"
+tests = [
+  "laraveldisposable/rule_test.go::TestIndisposable",
+  "laraveldisposable/rule_test.go::TestSignupRoute",
+  "laraveldisposable/example_test.go::Example",
+  "testdata/conformance/validation.json#validation-rule-object-clean",
+  "testdata/conformance/validation.json#validation-quoted-local-part-at-listed-domain",
+]
 core = true
 
 [[ability]]
 id = "disposable.rule.email_check"
 upstream = "Indisposable::validate(): a value that fails the email rule fails with the email message"
-status = "planned"
+status = "covered"
+tests = [
+  "laraveldisposable/rule_test.go::TestIndisposable/not-an-email",
+  "laraveldisposable/rule_test.go::TestIndisposableMessage",
+  "testdata/conformance/validation.json#validation-non-email-string-fails-email-rule",
+  "testdata/conformance/validation.json#validation-array-value-fails-email-rule",
+]
 core = true
 
 [[ability]]
 id = "disposable.rule.mx"
 upstream = "Indisposable::inspectMxRecords() and the indisposable:mx parameter"
-status = "planned"
+status = "covered"
+tests = [
+  "laraveldisposable/rule_test.go::TestIndisposableInspectMXRecords",
+  "laraveldisposable/example_test.go::ExampleIndisposable_InspectMXRecords",
+  "testdata/conformance/validation.json#validation-rule-object-inspect-mx-records",
+  "testdata/conformance/validation.json#validation-inline-mx-clean-passes",
+]
 core = true
 
 [[ability]]
@@ -368,13 +474,15 @@ reason = "There is no translation lookup for package rules in Laravel for Go: th
 [[ability]]
 id = "disposable.provider.register"
 upstream = "DisposableEmailServiceProvider::register()"
-status = "planned"
+status = "covered"
+tests = ["laraveldisposable/package_test.go::TestRegisterReadsTheEnvironment", "laraveldisposable/package_test.go::TestRegisterRejectsInvalidSettings"]
 core = true
 
 [[ability]]
 id = "disposable.provider.boot"
 upstream = "DisposableEmailServiceProvider::boot()"
-status = "planned"
+status = "covered"
+tests = ["laraveldisposable/package_test.go::TestUpdateCommand", "laraveldisposable/rule_test.go::TestSignupRoute"]
 core = true
 
 [[ability]]
@@ -394,11 +502,13 @@ reason = "Laravel for Go has no config file to publish: the package reads enviro
 [[ability]]
 id = "disposable.container.binding"
 upstream = "The disposable_email.domains singleton and its DisposableDomains::class alias"
-status = "planned"
+status = "covered"
+tests = ["laraveldisposable/package_test.go::TestRegisterReadsTheEnvironment/defaults", "laraveldisposable/rule_test.go::TestIndisposableInspectMXRecords"]
 core = false
 
 [[ability]]
 id = "disposable.facade"
 upstream = "Facades\\DisposableDomains"
-status = "planned"
+status = "covered"
+tests = ["laraveldisposable/package_test.go::TestRegisterReadsTheEnvironment/defaults", "laraveldisposable/example_test.go::ExampleNew"]
 core = false

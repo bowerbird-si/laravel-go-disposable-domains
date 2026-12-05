@@ -15,3 +15,5 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - `WithErrorHandler`, which receives load errors that happen during a check, once per distinct error.
 - Fuzz targets for the list parser, the email domain split and normalisation, and the matching: `FuzzParse`, `FuzzEmailDomain`, `FuzzIsDisposable`.
 - The threat model in `design/threat-model.md`.
+- The Laravel for Go adapter `laraveldisposable`: the package (`New`, `Register`), settings from `DISPOSABLE_*` variables and `Config`, `From(ctx)` for the service, the `Indisposable` validation rule with `InspectMXRecords()` and `Message()`, and the `disposable:update` command.
+- The conformance runner: every fixture case of the Rust port (105 cases from the pinned PHP image) runs through this port; 64 give PHP's answer and 41 deliberate differences are recorded with their reason in `laraveldisposable/testdata/differences.json`.

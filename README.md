@@ -1,13 +1,14 @@
 # laravel-go-disposable-domains
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-disposable-domains/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-disposable-domains/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](docs/index.md) [![PHP parity: partial](https://img.shields.io/badge/parity-partial%20%C2%B7%200%20fixtures-yellow?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-disposable-domains/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-disposable-domains/actions/workflows/ci.yml) [![status: pre-release](https://img.shields.io/badge/status-pre--release-orange?style=flat)](#status-and-licence) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](docs/index.md) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20105%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
 <!-- /kit:badges -->
 
-Go port of [`propaganistas/laravel-disposable-email`](https://github.com/Propaganistas/Laravel-Disposable-Email): a validation rule for Laravel for Go that rejects disposable email domains, with a bundled domain list, an update command, a whitelist, subdomain matching and MX inspection. Community package, not affiliated with Laravel.
-
-It aims to produce the same output as the PHP package on Laravel for Go, and is tested against fixtures
-that PHP itself generates.
+Go port of [`propaganistas/laravel-disposable-email`](https://github.com/Propaganistas/Laravel-Disposable-Email): a validation rule for Laravel for Go that rejects email
+addresses on disposable domains. It follows the PHP package's 3.0.1 release. The domain list ships with
+the module: 109,388 entries, byte for byte the file the PHP package ships. The `disposable:update`
+command refreshes it from the sources you configure. A whitelist, subdomain matching and MX inspection
+are there as in PHP. The checks also work without Laravel, from the framework-free `disposable` package.
 
 **Status:** in development, not released yet.
 
@@ -17,28 +18,59 @@ that PHP itself generates.
 go get github.com/bowerbird-si/laravel-go-disposable-domains
 ```
 
+Install the package and put the `Indisposable` rule on the email field:
+
 ```go
-package disposable_test
+package main
 
 import (
-	"fmt"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
 
-	disposable "github.com/bowerbird-si/laravel-go-disposable-domains"
+	"github.com/bowerbird-si/laravel-go-disposable-domains/laraveldisposable"
 )
 
-// ExampleBundled reads the bundled list, the domains.json that
-// propaganistas/laravel-disposable-email 3.0.1 ships.
-func ExampleBundled() {
-	domains := disposable.Bundled()
-	fmt.Println(len(domains) == disposable.BundledEntries)
-	fmt.Println(disposable.BundledSHA256)
-	// Output:
-	// true
-	// 38e9f61b8e527629c6f9e2ca08d1192f6244d70a504078f3cbc2be986ec957ab
+// SignupForm rejects disposable addresses, like PHP's ['required', new Indisposable].
+type SignupForm struct {
+	Email string `json:"email"`
+}
+
+// Rules checks the address. The Indisposable rule applies the email rule first.
+func (f *SignupForm) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Email, rule.Required, laraveldisposable.Indisposable{}))
+}
+
+func main() {
+	laravel.Run(laravel.Options{
+		Packages: []laravel.Package{laraveldisposable.New()},
+		Routes: laravel.Routes{Bare: func(route *routing.Router, _ *config.Config) {
+			route.Post("/signup", func(r *web.Request) *web.Response {
+				form, err := r.Validate[SignupForm]()
+				if err != nil {
+					return web.Fail(err)
+				}
+				return web.Text("welcome " + form.Email)
+			})
+		}},
+	})
 }
 ```
 
-The same code is in [`example_test.go`](example_test.go); CI compiles it, and runs it when it has an `// Output:` line.
+The same form and rule run in CI as `Example` in
+[`laraveldisposable/example_test.go`](laraveldisposable/example_test.go). Posting to `/signup` gives:
+
+| `email` | Status | Why |
+| --- | --- | --- |
+| `ada@example.com` | 200 | Not on the list. |
+| An address on `yopmail.com` | 422 | "The email field must not be a disposable email address." |
+| `"a@b"@yopmail.com` | 422 | The same message: the domain is the text after the last `@`. |
+| `not-an-email` | 422 | The email rule's message: the rule checks the address first. |
+
+The rule is not implicit: a missing or blank value passes unless `rule.Required` is there too.
 
 ## PHP parity
 
@@ -47,31 +79,140 @@ Follows [propaganistas/laravel-disposable-email](https://github.com/Propaganista
 
 | Parity level | Abilities | Covered | Diverged | Planned | PHP fixtures | Last verified |
 | --- | --- | --- | --- | --- | --- | --- |
-| partial | 53 | 28 | 13 | 12 | 0 | 2026-12-05 |
-
-Fixtures are generated by PHP itself: PHP 8.5, propaganistas/laravel-disposable-email 3.0.1.
+| full | 53 | 40 | 13 | 0 | 105 | 2026-12-05 |
 
 Every ability is listed in [`parity.toml`](parity.toml), with the tests that cover it or the reason it differs.
 <!-- /kit:parity -->
 
 ## Differences from PHP
 
-None yet. Every deliberate difference is listed here, with its reason.
+The port keeps PHP's rule, list, command and service, and changes these on purpose. Each one is tested.
+
+PHP is the oracle. The Rust port of the same PHP package runs the PHP package in a pinned image and
+publishes the fixtures, which this repository copies with `scripts/kit parity sync`. Every fixture case
+runs through this port: 64 of the 105 cases give PHP's answer, and the other 41 are the differences
+below. Each of those is recorded with PHP's result and the port's in
+[`laraveldisposable/testdata/differences.json`](laraveldisposable/testdata/differences.json), with its
+reason, and the test fails when the port's answer drifts from what is recorded.
+
+**Configuration and API**
+
+- **No legacy `source` key.** `DISPOSABLE_SOURCES` lists every source; PHP's single-source fallback has no
+  equivalent.
+- **Settings are fixed at construction.** The service is immutable and safe for concurrent use, so PHP's
+  setters (`setWhitelist`, `setIncludeSubdomains`, `setStoragePath`, `setCacheKey`, `setMxResolver`) become
+  options: `disposable.WithWhitelist`, `WithIncludeSubdomains`, `WithStoragePath`, `WithCacheKey` and
+  `WithMXResolver`, or the matching `Config` fields and `DISPOSABLE_*` variables.
+- **MX answers are not memoised.** A Go service lives for the whole process, so PHP's per-object memo would
+  grow with every submitted domain and keep stale answers.
+- **The cached list expires.** The Laravel for Go cache has no entry without an expiry, so a saved list lives
+  30 days (`disposable.DefaultCacheTTL`) instead of until the next update.
+- **No string rule.** Laravel for Go has no string rule names to extend or give parameters to.
+  `laraveldisposable.Indisposable{}.InspectMXRecords()` replaces `indisposable:mx` and
+  `(new Indisposable)->inspectMxRecords()`.
+- **The rule carries its message.** PHP reported the translation key `validation.indisposable` and left the
+  text to the application. The rule uses `laraveldisposable.DefaultMessage` ("The :attribute field must not be
+  a disposable email address."); `.Message(text)` replaces it.
+- **No auto-discovery and no config file to publish.** The application lists the package in
+  `laravel.Options.Packages` and configures it with environment variables or `New`'s configure functions.
+
+**Matching**
+
+- **The domain is the text after the last `@`, in its ASCII form.** It is lower-cased, converted to punycode,
+  with full-width letters and the ideographic full stop mapped and one trailing root dot removed, by the same
+  IDNA profile as the framework's email rule. PHP took the text after the first `@` and only lower-cased it,
+  so `"a@b"@yopmail.com`, `user@ＹＯＰＭＡＩＬ.com`, `user@yopmail。com` and the Unicode spelling of a listed
+  punycode domain all passed both PHP rule forms. When IDNA rejects a domain, the port compares its
+  lower-case text, as PHP did.
+- **`"0"` is an ordinary domain, and comparison is string equality.** PHP returned false for `"0"`, and its
+  loose `in_array` matched `x@1e3` with a listed `1000`.
+- **List and whitelist entries match case-insensitively and in any spelling.** PHP compared entries as
+  written.
+- **MX inspection is bounded.** A lookup takes at most 5 seconds (`DISPOSABLE_MX_TIMEOUT`), at most 64 run at
+  a time per service, and a listed domain is decided without a lookup. A lookup that fails, times out or
+  cannot start gives no MX verdict; the domain is still checked by its own name. As in PHP, an MX host equal
+  to the email domain counts only when subdomain matching is on, and MX hosts are checked even when the email
+  domain is whitelisted.
+
+**Storage, cache and updates**
+
+- **A broken storage file falls back to the bundled list.** A file that is corrupt, empty or over 8 MiB is
+  ignored, and the error is reported once per distinct message. PHP threw a `TypeError` on every request for
+  a corrupt file, and loaded `[]` for an empty one, so every address passed.
+- **`disposable:update` refuses a bad list and writes nothing.** No sources, an empty result, a non-string or
+  empty entry, or a list over 8 MiB (`disposable.MaxListBytes`) is an error. PHP wrote `[]` and exited 0 for
+  an empty `sources` list, and stored `[null,"x.example"]` as it came.
+- **Sources are http and https URLs and regular local files.** Each is fetched with a 30-second timeout and
+  an 8 MiB cap (`disposable.DefaultFetcher`). PHP accepted any PHP stream wrapper.
+- **The storage write is atomic** (temporary file, fsync, rename). After `SaveToStorage` and `Update` the
+  saved list is in use at once; PHP waited for `bootstrap()`. `FlushStorage` makes the next check reload.
+- **Loads never refill the cache.** Only `SaveToStorage`, `Update` and `SaveToCache` write it, so a process
+  reading an old storage file cannot replace a newer list for every process; PHP's `bootstrap()` refilled it.
+  The whitelist applies to a list from the cache too, which PHP skipped. A cached value that is not a valid
+  list is removed, as in PHP.
+- **The list is held in memory.** It reloads at most once a minute (`DISPOSABLE_REFRESH_INTERVAL`), after a
+  write, or on `Bootstrap`.
+
+[Migrating from PHP](docs/migrating-from-php.md) has the Go equivalent of each PHP call.
 
 ## Installation and configuration
 
-See the [guide](docs/index.md).
+```sh
+go get github.com/bowerbird-si/laravel-go-disposable-domains
+```
+
+Add `laraveldisposable.New()` to `laravel.Options.Packages`. Settings come from environment variables, or
+from the configure functions of `laraveldisposable.New`:
+
+```go
+laraveldisposable.New(func(cfg *laraveldisposable.Config) {
+	cfg.Whitelist = []string{"example.org"}
+	cfg.IncludeSubdomains = true
+})
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DISPOSABLE_SOURCES` | `https://cdn.jsdelivr.net/gh/disposable/disposable-email-domains@master/domains.json` | Comma-separated sources for `disposable:update`: http and https URLs, or local paths. Unset, blank, `null` and `empty` all select the default. |
+| `DISPOSABLE_STORAGE` | `storage/framework/disposable_domains.json` | The file `disposable:update` writes. A relative path is relative to the application's base path. |
+| `DISPOSABLE_WHITELIST` | empty | Comma-separated domains that are never disposable. |
+| `DISPOSABLE_INCLUDE_SUBDOMAINS` | `false` | A subdomain of a listed domain is disposable too. |
+| `DISPOSABLE_CACHE_ENABLED` | `true` | Keep the list in the application's cache, shared between processes. |
+| `DISPOSABLE_CACHE_STORE` | the application's default store | Another cache store, by name. |
+| `DISPOSABLE_CACHE_KEY` | `disposable_email:domains` | The cache key. |
+| `DISPOSABLE_CACHE_TTL` | `720h` | How long the cache keeps the list. |
+| `DISPOSABLE_REFRESH_INTERVAL` | `1m` | How often a check reloads the list; `0` loads it once. |
+| `DISPOSABLE_MX_TIMEOUT` | `5s` | The bound of one MX lookup. |
+
+An invalid value stops the application at start.
+
+Run `disposable:update` to replace the bundled list with the current one from the sources. It prints
+"Fetching from source...", "Saving response to storage..." and "Disposable domains list updated
+successfully.", and exits 0. Any failure exits 1 without the last line. A fetch or validation failure leaves
+the stored list as it was. A cache that cannot take the list does not undo the save, and the output says so.
+
+Scheduling the update is the application's choice, in `laravel.Options.Schedule`:
+
+```go
+Schedule: func(ctx context.Context, s *schedule.Schedule) {
+	s.Command("disposable:update").Daily()
+},
+```
+
+The framework-free package needs none of this: `disposable.New()` checks against the bundled list. The
+[guide](docs/index.md) covers the rule's options, checks from code, the whitelist, subdomain matching, MX
+inspection and the framework-free package.
 
 ## Compatibility
 
 <!-- kit:compatibility -->
 | Module | Framework | Go |
 | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-disposable-domains` | none | 1.27 |
+| `github.com/bowerbird-si/laravel-go-disposable-domains` | `go.laravel.com` v0.2.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-44 tests · 0 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
+60 tests · 105 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 ## Contributing
@@ -83,10 +224,15 @@ sure, open an issue first.
 
 ## Credits
 
-Based on [propaganistas/laravel-disposable-email](https://github.com/Propaganistas/Laravel-Disposable-Email). Its licence notice is in [NOTICE](NOTICE).
+Based on [propaganistas/laravel-disposable-email](https://github.com/Propaganistas/Laravel-Disposable-Email),
+MIT. The domain list comes from
+[disposable/disposable-email-domains](https://github.com/disposable/disposable-email-domains), MIT: the
+bundled copy is the `domains.json` the PHP package ships at 3.0.1, and the default update source is that
+project's published list. The licence notices are in [NOTICE](NOTICE).
 
 ## Status and licence
 
-Maintenance status: active. MIT licensed, see [LICENSE](LICENSE).
+Maintenance status: active. Not released yet. MIT licensed, see [LICENSE](LICENSE). Copyright (c) 2026
+Bowerbird SI.
 
 Community package, not affiliated with Laravel.

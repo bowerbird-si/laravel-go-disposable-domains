@@ -1,6 +1,129 @@
 # Migrating from PHP
 
-This page lists each propaganistas/laravel-disposable-email call and its Go equivalent, for code moving from PHP.
+Each propaganistas/laravel-disposable-email call and its Go equivalent, followed by every place where the Go
+port behaves differently.
+
+In the tables, `domains` is the service: `laraveldisposable.From(ctx)` in an application, or the value
+`disposable.New` returns. `disposable` is the module root package.
+
+## Installation and configuration
 
 | PHP | Go |
 | --- | --- |
+| `composer require propaganistas/laravel-disposable-email` | `go get github.com/bowerbird-si/laravel-go-disposable-domains` |
+| Provider auto-discovery | `Packages: []laravel.Package{laraveldisposable.New()}` in `laravel.Options` |
+| `php artisan vendor:publish --tag=laravel-disposable-email` | Nothing to publish: environment variables, or `laraveldisposable.New(func(cfg *laraveldisposable.Config) { … })` |
+| `config('disposable-email.sources')` | `DISPOSABLE_SOURCES`, or `cfg.Sources` |
+| `config('disposable-email.source')` | No equivalent: list every source in `DISPOSABLE_SOURCES` |
+| `config('disposable-email.fetcher')` | `cfg.Fetcher` |
+| `config('disposable-email.storage')` | `DISPOSABLE_STORAGE`, or `cfg.StoragePath` |
+| `config('disposable-email.whitelist')` | `DISPOSABLE_WHITELIST`, or `cfg.Whitelist` |
+| `config('disposable-email.include_subdomains')` | `DISPOSABLE_INCLUDE_SUBDOMAINS`, or `cfg.IncludeSubdomains` |
+| `config('disposable-email.cache.enabled')` | `DISPOSABLE_CACHE_ENABLED`, or `cfg.Cache` |
+| `config('disposable-email.cache.store')` | `DISPOSABLE_CACHE_STORE`, or `cfg.CacheStore` |
+| `config('disposable-email.cache.key')` | `DISPOSABLE_CACHE_KEY`, or `cfg.CacheKey` |
+
+The Go package adds `DISPOSABLE_CACHE_TTL`, `DISPOSABLE_REFRESH_INTERVAL` and `DISPOSABLE_MX_TIMEOUT`; see
+[Getting started](getting-started.md#settings).
+
+## Validation
+
+| PHP | Go |
+| --- | --- |
+| `'email' => 'indisposable'` | `rule.Field(&f.Email, laraveldisposable.Indisposable{})` |
+| `'email' => 'indisposable:mx'` | `rule.Field(&f.Email, laraveldisposable.Indisposable{}.InspectMXRecords())` |
+| `new Indisposable` | `laraveldisposable.Indisposable{}` |
+| `(new Indisposable)->inspectMxRecords()` | `laraveldisposable.Indisposable{}.InspectMXRecords()` |
+| The `indisposable` key in `lang/en/validation.php` | `laraveldisposable.DefaultMessage`, replaced with `Indisposable{}.Message(text)` |
+
+## The command
+
+| PHP | Go |
+| --- | --- |
+| `php artisan disposable:update` | `go run . disposable:update` |
+| `Schedule::command('disposable:update')->daily()` | `s.Command("disposable:update").Daily()` in `laravel.Options.Schedule` |
+
+## The service
+
+| PHP | Go |
+| --- | --- |
+| `app('disposable_email.domains')`, the `DisposableDomains` facade | `laraveldisposable.From(ctx)` |
+| `DisposableDomains::isDisposable($email)` | `domains.IsDisposable(ctx, email)` |
+| `DisposableDomains::isDisposable($email, checkMx: true)` | `domains.IsDisposable(ctx, email, disposable.CheckMX())` |
+| `isNotDisposable($email)` | `domains.IsNotDisposable(ctx, email)` |
+| `isIndisposable($email)` | `domains.IsIndisposable(ctx, email)` |
+| `getDomains()` | `domains.Domains(ctx)` |
+| `bootstrap()` | `domains.Bootstrap(ctx)`, which returns the errors met on the way |
+| `saveToStorage($domains)` | `domains.SaveToStorage(ctx, list)` |
+| `flushStorage()` | `domains.FlushStorage()` |
+| `saveToCache($domains)` | `domains.SaveToCache(ctx, list)` |
+| `flushCache()` | `domains.FlushCache(ctx)` |
+| `getWhitelist()` / `setWhitelist($whitelist)` | `domains.Whitelist()` / `disposable.WithWhitelist(…)`, `cfg.Whitelist` |
+| `getIncludeSubdomains()` / `setIncludeSubdomains($include)` | `domains.IncludeSubdomains()` / `disposable.WithIncludeSubdomains(…)`, `cfg.IncludeSubdomains` |
+| `getStoragePath()` / `setStoragePath($path)` | `domains.StoragePath()` / `disposable.WithStoragePath(…)`, `cfg.StoragePath` |
+| `getCacheKey()` / `setCacheKey($key)` | `domains.CacheKey()` / `disposable.WithCacheKey(…)`, `cfg.CacheKey` |
+| `setMxResolver($resolver)` | `disposable.WithMXResolver(…)`, or `cfg.MXResolver`: a `disposable.MXResolver`, such as `disposable.MXResolverFunc` |
+| `Contracts\Fetcher::handle($url): array` | `disposable.Fetcher`: `Fetch(ctx, source) ([]byte, error)` returns the raw bytes, and the package parses them |
+| `Fetcher\DefaultFetcher` | `disposable.NewDefaultFetcher()` |
+| The bundled `domains.json` | `disposable.Bundled()`, a copy of the same file |
+
+## What behaves differently
+
+These differences are deliberate. Each one is tested.
+
+**Configuration and API**
+
+- **No legacy `source` key.** `DISPOSABLE_SOURCES` lists every source.
+- **Settings are fixed at construction.** The service is immutable and safe for concurrent use, so PHP's
+  setters `setWhitelist`, `setIncludeSubdomains`, `setStoragePath`, `setCacheKey` and `setMxResolver` become
+  the options `disposable.WithWhitelist`, `WithIncludeSubdomains`, `WithStoragePath`, `WithCacheKey` and
+  `WithMXResolver`, or the matching `Config` fields and `DISPOSABLE_*` variables.
+- **MX answers are not memoised.** A Go service lives for the whole process, so PHP's per-object memo would
+  grow with every submitted domain and keep stale answers.
+- **The cached list expires.** The Laravel for Go cache has no entry without an expiry, so a saved list lives
+  30 days (`disposable.DefaultCacheTTL`) instead of until the next update.
+- **No string rule and no rule parameters.** Laravel for Go has no string rule names to extend or give
+  parameters to. `Indisposable{}.InspectMXRecords()` replaces `indisposable:mx` and
+  `(new Indisposable)->inspectMxRecords()`.
+- **The rule carries its message.** PHP reported the translation key `validation.indisposable` and left the
+  text to the application. The rule uses `laraveldisposable.DefaultMessage`, "The :attribute field must not be
+  a disposable email address."; `.Message(text)` replaces it.
+- **No auto-discovery and no config file to publish.** The application lists the package in
+  `laravel.Options.Packages` and configures it with environment variables or `New`'s configure functions.
+
+**Matching**
+
+- **The domain is the text after the last `@`, in its ASCII form.** It is lower-cased, converted to punycode,
+  with full-width letters and the ideographic full stop mapped and one trailing root dot removed, by the same
+  IDNA profile as the framework's email rule. PHP took the text after the first `@` and only lower-cased it,
+  so `"a@b"@yopmail.com`, `user@ＹＯＰＭＡＩＬ.com`, `user@yopmail。com` and the Unicode spelling of a listed
+  punycode domain all passed both PHP rule forms. When IDNA rejects a domain, the port compares its
+  lower-case text, as PHP did.
+- **`"0"` is an ordinary domain, and comparison is string equality.** PHP returned false for `"0"`, and its
+  loose `in_array` matched `x@1e3` with a listed `1000`.
+- **List and whitelist entries match case-insensitively and in any spelling.** PHP compared entries as
+  written.
+- **MX inspection is bounded.** A lookup takes at most 5 seconds (`DISPOSABLE_MX_TIMEOUT`), at most 64 run at
+  a time per service, and a listed domain is decided without a lookup. A lookup that fails, times out or
+  cannot start gives no MX verdict; the domain is still checked by its own name. As in PHP, an MX host equal
+  to the email domain counts only when subdomain matching is on, and MX hosts are checked even when the email
+  domain is whitelisted.
+
+**Storage, cache and updates**
+
+- **A broken storage file falls back to the bundled list.** A file that is corrupt, empty or over 8 MiB is
+  ignored, and the error is reported once per distinct message. PHP threw a `TypeError` on every request for
+  a corrupt file, and loaded `[]` for an empty one, so every address passed.
+- **`disposable:update` refuses a bad list and writes nothing.** No sources, an empty result, a non-string or
+  empty entry, or a list over 8 MiB (`disposable.MaxListBytes`) is an error. PHP wrote `[]` and exited 0 for
+  an empty `sources` list, and stored `[null,"x.example"]` as it came.
+- **Sources are http and https URLs and regular local files.** Each is fetched with a 30-second timeout and
+  an 8 MiB cap (`disposable.DefaultFetcher`). PHP accepted any PHP stream wrapper.
+- **The storage write is atomic** (temporary file, fsync, rename). After `SaveToStorage` and `Update` the
+  saved list is in use at once; PHP waited for `bootstrap()`. `FlushStorage` makes the next check reload.
+- **Loads never refill the cache.** Only `SaveToStorage`, `Update` and `SaveToCache` write it, so a process
+  reading an old storage file cannot replace a newer list for every process; PHP's `bootstrap()` refilled it.
+  The whitelist applies to a list from the cache too, which PHP skipped. A cached value that is not a valid
+  list is removed, as in PHP.
+- **The list is held in memory.** It reloads at most once a minute (`DISPOSABLE_REFRESH_INTERVAL`), after a
+  write, or on `Bootstrap`.

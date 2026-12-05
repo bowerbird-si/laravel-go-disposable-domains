@@ -1,11 +1,227 @@
 # Getting started
 
-This page shows how to add laravel-go-disposable-domains to a project and where to go from there.
+Install the package, reject disposable addresses in a form, keep the domain list up to date, and use the
+checks without Laravel.
 
-Add the module:
+## Install
 
 ```sh
 go get github.com/bowerbird-si/laravel-go-disposable-domains
 ```
 
-Then follow the quick start in the [README](https://github.com/bowerbird-si/laravel-go-disposable-domains#quick-start).
+The module has two packages:
+
+- `laraveldisposable`: the Laravel for Go package, with the `Indisposable` rule and the `disposable:update`
+  command.
+- `disposable` (the module root): the checks and the list, with no framework.
+
+## A signup form
+
+Add the package to your application:
+
+```go
+laravel.Run(laravel.Options{
+	Packages: []laravel.Package{laraveldisposable.New()},
+	// ...
+})
+```
+
+Put the `Indisposable` rule on the email field:
+
+```go
+type SignupForm struct {
+	Email string `json:"email"`
+}
+
+func (f *SignupForm) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.Email, rule.Required, laraveldisposable.Indisposable{}))
+}
+```
+
+A route validates the form with `r.Validate[SignupForm]()`. With this form:
+
+- An address on `example.com` passes.
+- An address on `yopmail.com` fails with "The email field must not be a disposable email address."
+- `"a@b"@yopmail.com` fails with the same message. The domain is the text after the last `@`.
+- `not-an-email` fails with the email rule's message, "The email field must be a valid email address."
+
+The rule applies Laravel's email rule first, so it needs no `rule.Email` beside it. It is not implicit: a
+missing, null or blank value passes, as in PHP. Add `rule.Required` when the field is mandatory.
+
+The [README's quick start](https://github.com/bowerbird-si/laravel-go-disposable-domains#quick-start) has the
+whole program. It runs in CI as `Example` in `laraveldisposable/example_test.go`.
+
+### The rule's options
+
+`InspectMXRecords` also checks the mail servers of the address's domain (see
+[MX inspection](#mx-inspection)). It is PHP's `indisposable:mx`:
+
+```go
+rule.Field(&f.Email, rule.Required, laraveldisposable.Indisposable{}.InspectMXRecords())
+```
+
+`Message` replaces the failure message for a disposable address. `:attribute` is the field's name, as in
+`laraveldisposable.DefaultMessage`. The email rule's message for an invalid address stays the same.
+
+```go
+laraveldisposable.Indisposable{}.Message("Please use a permanent :attribute.")
+```
+
+## Checks from code
+
+`laraveldisposable.From(ctx)` returns the service, PHP's `DisposableDomains` facade. The context must carry
+the application, such as a request's context. `From` panics when the package is not installed.
+
+```go
+func isThrowaway(ctx context.Context, email string) bool {
+	return laraveldisposable.From(ctx).IsDisposable(ctx, email)
+}
+```
+
+| Call | Reports |
+| --- | --- |
+| `IsDisposable(ctx, email)` | The domain is on the list. |
+| `IsDisposable(ctx, email, disposable.CheckMX())` | The domain, or one of its MX hosts, is on the list. |
+| `IsNotDisposable(ctx, email)` and `IsIndisposable(ctx, email)` | The opposite of `IsDisposable`. |
+| `Domains(ctx)` | A copy of the loaded list, without whitelisted entries. |
+
+## Updating the list
+
+The bundled list is the one the PHP package 3.0.1 ships, and it ages. `disposable:update` fetches the
+sources in `DISPOSABLE_SOURCES`, merges them in order, writes the result to the storage file and puts it in
+the cache:
+
+```sh
+go run . disposable:update
+```
+
+It prints:
+
+```text
+Fetching from source...
+Saving response to storage...
+Disposable domains list updated successfully.
+```
+
+and exits 0. Any failure exits 1 without the last line:
+
+- With no sources, it says "No sources are configured: set DISPOSABLE_SOURCES." and writes nothing.
+- When a source cannot be fetched or does not hold a JSON array of non-empty domains, nothing is written and
+  the stored list stays as it was. An empty result and a list over 8 MiB are refused the same way.
+- When the file is saved but the cache cannot take the list, the save stays and the output says so. Other
+  processes read the previous list from the cache until the next update succeeds.
+
+The process that ran the update uses the new list at once. Other processes pick it up from the cache, or
+from the storage file, at their next reload (once a minute by default).
+
+The application decides when the update runs. To run it daily, schedule it in `laravel.Options.Schedule`:
+
+```go
+laravel.Run(laravel.Options{
+	Packages: []laravel.Package{laraveldisposable.New()},
+	Schedule: func(ctx context.Context, s *schedule.Schedule) {
+		s.Command("disposable:update").Daily()
+	},
+	// ...
+})
+```
+
+## Settings
+
+Settings come from environment variables. Defaults are in the second column.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DISPOSABLE_SOURCES` | `https://cdn.jsdelivr.net/gh/disposable/disposable-email-domains@master/domains.json` | Comma-separated sources for `disposable:update`: http and https URLs, or local paths. Unset, blank, `null` and `empty` all select the default. |
+| `DISPOSABLE_STORAGE` | `storage/framework/disposable_domains.json` | The file `disposable:update` writes. A relative path is relative to the application's base path. |
+| `DISPOSABLE_WHITELIST` | empty | Comma-separated domains that are never disposable. |
+| `DISPOSABLE_INCLUDE_SUBDOMAINS` | `false` | A subdomain of a listed domain is disposable too. |
+| `DISPOSABLE_CACHE_ENABLED` | `true` | Keep the list in the application's cache, shared between processes. |
+| `DISPOSABLE_CACHE_STORE` | the application's default store | Another cache store, by name. |
+| `DISPOSABLE_CACHE_KEY` | `disposable_email:domains` | The cache key. |
+| `DISPOSABLE_CACHE_TTL` | `720h` | How long the cache keeps the list. |
+| `DISPOSABLE_REFRESH_INTERVAL` | `1m` | How often a check reloads the list; `0` loads it once. |
+| `DISPOSABLE_MX_TIMEOUT` | `5s` | The bound of one MX lookup. |
+
+An invalid value stops the application at start.
+
+The configure functions of `laraveldisposable.New` change the settings in code, after the package reads the
+environment. `Config` has a field for each variable, plus `Fetcher` and `MXResolver`:
+
+```go
+laraveldisposable.New(func(cfg *laraveldisposable.Config) {
+	cfg.Sources = []string{laraveldisposable.DefaultSource, "/etc/app/extra-domains.json"}
+	cfg.Whitelist = []string{"example.org"}
+})
+```
+
+## Where the list comes from
+
+The service loads the list on the first check: from the cache when it is enabled and holds a valid list,
+else from the storage file, else the bundled list. A cached value that is not a valid list is removed.
+
+A storage file that is corrupt, empty or over 8 MiB is not used: the check falls back to the bundled list and
+the error is reported once per distinct message. Loading never writes the cache; only an update or a save
+does, so a process that reads an old storage file cannot replace a newer list for everyone.
+
+## The whitelist and subdomains
+
+Whitelisted domains are never disposable. A whitelist entry matches like a list entry: case-insensitively
+and in any spelling. A listed subdomain of a whitelisted domain is still disposable.
+
+```sh
+DISPOSABLE_WHITELIST=yopmail.com,mailinator.com
+```
+
+With `DISPOSABLE_INCLUDE_SUBDOMAINS=true`, a subdomain of a listed domain is disposable too: with
+`mailinator.com` on the list, an address on `sub.mailinator.com` is rejected. It is off by default, as in PHP.
+
+## MX inspection
+
+With `InspectMXRecords()` on the rule, or `disposable.CheckMX()` on a check, the service also looks up the MX
+records of the email domain. When one of its mail hosts is on the list, or is a subdomain of a listed domain,
+the address is disposable. This catches a domain whose mail a disposable service handles.
+
+- A listed domain is decided without a lookup.
+- Each lookup is bounded by `DISPOSABLE_MX_TIMEOUT` (5 seconds), and a service runs at most 64 at a time.
+- A lookup that fails, times out or cannot start gives no MX verdict. The domain is still checked by its own
+  name, so a listed domain is always rejected.
+- MX hosts are checked even when the email domain is whitelisted, as in PHP.
+
+Each inspection adds a DNS query to the validation. It is off by default.
+
+## Without Laravel
+
+The `disposable` package checks addresses with no framework. `disposable.New()` with no options checks
+against the bundled list and does no I/O until the first check:
+
+```go
+import disposable "github.com/bowerbird-si/laravel-go-disposable-domains"
+
+domains, err := disposable.New()
+if err != nil {
+	return err
+}
+ctx := context.Background()
+for _, domain := range []string{"yopmail.com", "example.com"} {
+	fmt.Println(domain, domains.IsDisposable(ctx, "ada@"+domain))
+}
+// Prints:
+// yopmail.com true
+// example.com false
+```
+
+Options set what the Laravel package reads from the environment:
+
+```go
+domains, err := disposable.New(
+	disposable.WithWhitelist("example.org"),
+	disposable.WithIncludeSubdomains(true),
+	disposable.WithStoragePath("/var/lib/app/disposable_domains.json"),
+	disposable.WithSources(disposable.DefaultSource),
+)
+```
+
+With a storage path, `domains.Update(ctx)` fetches the sources and saves the merged list, and returns the
+number of entries. `WithCache` shares the list between processes through any store that implements
+`disposable.Cache`. A `Domains` value is safe for concurrent use; build it once and share it.

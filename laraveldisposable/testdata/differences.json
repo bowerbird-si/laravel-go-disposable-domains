@@ -1,0 +1,428 @@
+{
+  "cache-empty-array-recovered": {
+    "reason": "Loads never refill the cache; PHP's bootstrap stored the storage list there.",
+    "result": {
+      "cached_after_bootstrap": null,
+      "domains": [
+        "recovered-empty.example"
+      ]
+    }
+  },
+  "cache-invalid-string-recovered": {
+    "reason": "Loads never refill the cache; PHP's bootstrap stored the storage list there.",
+    "result": {
+      "cached_after_bootstrap": null,
+      "domains": [
+        "recovered.example"
+      ]
+    }
+  },
+  "cache-whitelist-bypassed-when-cached": {
+    "reason": "The whitelist is applied to a list read from the cache too; PHP skipped it there.",
+    "result": {
+      "domains": [
+        "mailinator.com"
+      ],
+      "yopmail_disposable": false
+    }
+  },
+  "command-update-empty-sources-no-legacy": {
+    "reason": "The port refuses an update without sources and writes nothing; PHP wrote an empty list and exited 0.",
+    "result": {
+      "active_domains": "\u003cBUNDLED\u003e",
+      "active_domains_count": 109388,
+      "description": "Updates to the latest disposable email domains list",
+      "exception_class": null,
+      "exception_message": null,
+      "exit_code": 1,
+      "output_lines": [
+        "Fetching from source...",
+        "No sources are configured: set DISPOSABLE_SOURCES."
+      ],
+      "storage_contents": null,
+      "storage_exists": false
+    }
+  },
+  "command-update-fetch-failure-preserves-storage": {
+    "reason": "A null source cannot be configured: an empty source is rejected at construction, before the application starts.",
+    "result": {
+      "active_domains": "\u003cBUNDLED\u003e",
+      "active_domains_count": 109388,
+      "description": "Updates to the latest disposable email domains list",
+      "exception_class": "rejected at construction",
+      "exception_message": "laravel: the package *laraveldisposable.Package: laraveldisposable: disposable: a source is empty",
+      "exit_code": null,
+      "output_lines": [],
+      "storage_contents": null,
+      "storage_exists": false
+    }
+  },
+  "command-update-invalid-fetcher-fails": {
+    "reason": "Any value of the Fetcher type implements the contract, so an invalid fetcher cannot be configured; the case runs with the default fetcher, which cannot read the source.",
+    "result": {
+      "active_domains": [
+        "keep.example"
+      ],
+      "active_domains_count": 1,
+      "description": "Updates to the latest disposable email domains list",
+      "exception_class": null,
+      "exception_message": null,
+      "exit_code": 1,
+      "output_lines": [
+        "Fetching from source...",
+        "disposable: source ignored.example: disposable: fetching the source failed: ignored.example: open ignored.example: no such file or directory"
+      ],
+      "storage_contents": [
+        "keep.example"
+      ],
+      "storage_exists": true
+    }
+  },
+  "command-update-legacy-source-fallback": {
+    "reason": "The port has no legacy single-source key: without sources the command fails and writes nothing.",
+    "result": {
+      "active_domains": "\u003cBUNDLED\u003e",
+      "active_domains_count": 109388,
+      "description": "Updates to the latest disposable email domains list",
+      "exception_class": null,
+      "exception_message": null,
+      "exit_code": 1,
+      "output_lines": [
+        "Fetching from source...",
+        "No sources are configured: set DISPOSABLE_SOURCES."
+      ],
+      "storage_contents": null,
+      "storage_exists": false
+    }
+  },
+  "command-update-non-array-sources-fails": {
+    "reason": "Sources are a typed list in Go, so a non-array cannot be configured; the string is one source that cannot be read, and the stored list stays.",
+    "result": {
+      "active_domains": "\u003cBUNDLED\u003e",
+      "active_domains_count": 109388,
+      "description": "Updates to the latest disposable email domains list",
+      "exception_class": null,
+      "exception_message": null,
+      "exit_code": 1,
+      "output_lines": [
+        "Fetching from source...",
+        "disposable: source not-an-array: disposable: fetching the source failed: not-an-array: open not-an-array: no such file or directory"
+      ],
+      "storage_contents": null,
+      "storage_exists": false
+    }
+  },
+  "command-update-second-source-fails-preserves-storage": {
+    "reason": "The command exits 1 and prints the error where PHP's exception escaped; the stored list stays.",
+    "result": {
+      "active_domains": [
+        "keep.example"
+      ],
+      "active_domains_count": 1,
+      "description": "Updates to the latest disposable email domains list",
+      "exception_class": null,
+      "exception_message": null,
+      "exit_code": 1,
+      "output_lines": [
+        "Fetching from source...",
+        "disposable: source \u003cCASES\u003e/sources/invalid.json: disposable: the list is not a JSON array of non-empty strings: invalid character 'o' in literal null (expecting 'u')"
+      ],
+      "storage_contents": [
+        "keep.example"
+      ],
+      "storage_exists": true
+    }
+  },
+  "command-update-unwritable-storage-fails": {
+    "reason": "The port creates a missing parent directory and saves the list; PHP could not write the file.",
+    "result": {
+      "active_domains": [
+        "alpha.example",
+        "beta.example"
+      ],
+      "active_domains_count": 2,
+      "description": "Updates to the latest disposable email domains list",
+      "exception_class": null,
+      "exception_message": null,
+      "exit_code": 0,
+      "output_lines": [
+        "Fetching from source...",
+        "Saving response to storage...",
+        "Disposable domains list updated successfully."
+      ],
+      "storage_contents": [
+        "alpha.example",
+        "beta.example"
+      ],
+      "storage_exists": true
+    }
+  },
+  "config-defaults": {
+    "reason": "PHP names a fetcher class; the port's default fetcher is a value of the Fetcher type.",
+    "result": {
+      "cache": {
+        "enabled": true,
+        "key": "disposable_email:domains",
+        "store": "default"
+      },
+      "fetcher": "*disposable.DefaultFetcher",
+      "include_subdomains": false,
+      "sources": [
+        "https://cdn.jsdelivr.net/gh/disposable/disposable-email-domains@master/domains.json"
+      ],
+      "storage_relative_to_storage_path": "framework/disposable_domains.json",
+      "whitelist": []
+    }
+  },
+  "config-provider-binding": {
+    "reason": "The service is registered once as *disposable.Domains and read back with From(ctx); PHP had a container alias and a class name.",
+    "result": {
+      "alias_class": "*disposable.Domains",
+      "class_class": "*disposable.Domains",
+      "same_instance": true
+    }
+  },
+  "config-provider-boot": {
+    "reason": "Laravel for Go has no string rule names to extend; the typed Indisposable rule takes the place of the string rule.",
+    "result": {
+      "clean_passes": true,
+      "command_description": "Updates to the latest disposable email domains list",
+      "command_registered": true,
+      "disposable_passes": false,
+      "string_rule_registered": false
+    }
+  },
+  "config-provider-composer-discovery": {
+    "reason": "Laravel for Go has no provider auto-discovery: the application lists the package in laravel.Options.Packages.",
+    "result": {
+      "providers": []
+    }
+  },
+  "config-provider-publish-tag": {
+    "reason": "Laravel for Go has no config file to publish: the settings come from environment variables.",
+    "result": {
+      "publishes": null
+    }
+  },
+  "fetcher-default-empty-array": {
+    "reason": "An empty list is refused with ErrEmptyList: PHP only checked that the JSON was not empty.",
+    "result": {
+      "domains": null,
+      "error_class": "disposable.ErrEmptyList",
+      "error_message": "disposable: the list is empty",
+      "ok": false
+    }
+  },
+  "fetcher-default-empty-url": {
+    "reason": "PHP threw InvalidArgumentException; the port returns an error wrapping ErrUnsupportedSource.",
+    "result": {
+      "domains": null,
+      "error_class": "disposable.ErrUnsupportedSource",
+      "error_message": "disposable: unsupported source: the source is empty",
+      "ok": false
+    }
+  },
+  "fetcher-default-invalid-json": {
+    "reason": "PHP threw UnexpectedValueException; the port returns an error wrapping ErrInvalidList.",
+    "result": {
+      "domains": null,
+      "error_class": "disposable.ErrInvalidList",
+      "error_message": "disposable: the list is not a JSON array of non-empty strings: invalid character 'o' in literal null (expecting 'u')",
+      "ok": false
+    }
+  },
+  "fetcher-default-json-object": {
+    "reason": "PHP threw a TypeError after its checks; the port refuses anything but an array of strings with ErrInvalidList.",
+    "result": {
+      "domains": null,
+      "error_class": "disposable.ErrInvalidList",
+      "error_message": "disposable: the list is not a JSON array of non-empty strings: json: cannot unmarshal object into Go value of type []string",
+      "ok": false
+    }
+  },
+  "fetcher-default-missing-file": {
+    "reason": "PHP threw UnexpectedValueException; the port returns an error wrapping ErrFetch and the file error.",
+    "result": {
+      "domains": null,
+      "error_class": "disposable.ErrFetch",
+      "error_message": "disposable: fetching the source failed: \u003cCASES\u003e/sources/does_not_exist.json: open \u003cCASES\u003e/sources/does_not_exist.json: no such file or directory",
+      "ok": false
+    }
+  },
+  "fetcher-default-mixed-array": {
+    "reason": "The port accepts only strings; PHP stored the number and the null as they came.",
+    "result": {
+      "domains": null,
+      "error_class": "disposable.ErrInvalidList",
+      "error_message": "disposable: the list is not a JSON array of non-empty strings: json: cannot unmarshal number into .1 of type string",
+      "ok": false
+    }
+  },
+  "fetcher-default-null-url": {
+    "reason": "PHP threw InvalidArgumentException; the port returns an error wrapping ErrUnsupportedSource.",
+    "result": {
+      "domains": null,
+      "error_class": "disposable.ErrUnsupportedSource",
+      "error_message": "disposable: unsupported source: the source is empty",
+      "ok": false
+    }
+  },
+  "matching-domain-zero-falsy": {
+    "reason": "\"0\" is an ordinary domain for the port; PHP treated it as empty.",
+    "result": {
+      "is_disposable": true,
+      "is_indisposable": false,
+      "is_not_disposable": false
+    }
+  },
+  "matching-quoted-at-in-local-part": {
+    "reason": "The domain is the text after the last @; PHP took it after the first.",
+    "result": {
+      "is_disposable": true,
+      "is_indisposable": false,
+      "is_not_disposable": false
+    }
+  },
+  "matching-trailing-dot-domain": {
+    "reason": "One trailing root dot is removed before matching; PHP compared the dot.",
+    "result": {
+      "is_disposable": true,
+      "is_indisposable": false,
+      "is_not_disposable": false
+    }
+  },
+  "matching-unicode-idn-equivalent": {
+    "reason": "The domain is normalised to its ASCII form; PHP only lower-cased it.",
+    "result": {
+      "is_disposable": true,
+      "is_indisposable": false,
+      "is_not_disposable": false
+    }
+  },
+  "matching-whitelist-uppercase-entry": {
+    "reason": "Whitelist entries match case-insensitively; PHP compared them as written.",
+    "result": {
+      "is_disposable": false,
+      "is_indisposable": true,
+      "is_not_disposable": true
+    }
+  },
+  "mx-memoization-and-resolver-reset": {
+    "reason": "MX answers are not memoised, and another resolver means another service.",
+    "result": {
+      "after_reset": false,
+      "calls_after_reset": 1,
+      "calls_before_reset": 2,
+      "first": true,
+      "second": true
+    }
+  },
+  "storage-corrupt-json-error": {
+    "reason": "A corrupt storage file is reported as an error while the bundled list is used; PHP threw a TypeError on every request.",
+    "result": {
+      "error": "disposable.ErrInvalidList"
+    }
+  },
+  "storage-flush-removes-existing-file": {
+    "reason": "FlushStorage makes the next check reload the list; PHP kept the old list until bootstrap().",
+    "result": {
+      "existed_before": true,
+      "exists_after": false,
+      "in_memory_after_flush": "\u003cBUNDLED\u003e"
+    }
+  },
+  "storage-save-writes-file-and-evicts-cache": {
+    "reason": "SaveToStorage uses the saved list at once and puts it in the cache; PHP only evicted the cache and waited for bootstrap().",
+    "result": {
+      "before_save_domains": [
+        "cached.example"
+      ],
+      "cache_after_save": [
+        "saved.example",
+        "second.example"
+      ],
+      "file_contents": [
+        "saved.example",
+        "second.example"
+      ],
+      "in_memory_after_bootstrap": [
+        "saved.example",
+        "second.example"
+      ],
+      "in_memory_before_bootstrap": [
+        "saved.example",
+        "second.example"
+      ],
+      "save_succeeded": true
+    }
+  },
+  "validation-full-width-spelling-at-listed-domain": {
+    "reason": "The domain is taken after the last @ and normalised to ASCII, so the listed domain is caught; PHP let this spelling through.",
+    "result": {
+      "first_error": "The email field must not be a disposable email address.",
+      "passes": false
+    }
+  },
+  "validation-inline-mx-on-rejects-front-domain": {
+    "reason": "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
+    "result": {
+      "first_error": "The email field must not be a disposable email address.",
+      "passes": false
+    }
+  },
+  "validation-inline-mx-uppercase-param": {
+    "reason": "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
+    "result": {
+      "first_error": "The email field must not be a disposable email address.",
+      "passes": false
+    }
+  },
+  "validation-quoted-local-part-at-listed-domain": {
+    "reason": "The domain is taken after the last @, so the listed domain is caught; PHP let a quoted local part hide it.",
+    "result": {
+      "first_error": "The email field must not be a disposable email address.",
+      "passes": false
+    }
+  },
+  "validation-rule-object-disposable-default-message": {
+    "reason": "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
+    "result": {
+      "first_error": "The email field must not be a disposable email address.",
+      "passes": false
+    }
+  },
+  "validation-rule-object-inspect-mx-records": {
+    "reason": "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
+    "result": {
+      "first_error": "The email field must not be a disposable email address.",
+      "passes": false
+    }
+  },
+  "validation-rule-set-parameters-variants": {
+    "reason": "Laravel for Go rules take typed options: InspectMXRecords() is the only parameter.",
+    "result": {
+      "typed_rule": "Indisposable{}.InspectMXRecords()"
+    }
+  },
+  "validation-string-rule-disposable": {
+    "reason": "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
+    "result": {
+      "first_error": "The email field must not be a disposable email address.",
+      "passes": false
+    }
+  },
+  "validation-unicode-spelling-at-listed-domain": {
+    "reason": "The domain is normalised to its ASCII form, so the listed domain is caught; PHP let this spelling through.",
+    "result": {
+      "first_error": "The email field must not be a disposable email address.",
+      "passes": false
+    }
+  },
+  "validation-uppercase-listed-domain": {
+    "reason": "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
+    "result": {
+      "first_error": "The email field must not be a disposable email address.",
+      "passes": false
+    }
+  }
+}
