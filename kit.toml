@@ -14,7 +14,7 @@ description = "Go port of propaganistas/laravel-disposable-email: a validation r
 status = "pre-release"          # pre-release until the first release, then alpha | beta | stable
 laravel = true
 maintenance = "active"          # active | maintenance | unmaintained
-security_sensitive = false
+security_sensitive = true     # form input drives opt-in DNS lookups and a remote response becomes validation policy
 trust_line = false              # the maintainers' decision; shows the trust line in the README
 used_in_bowerbird = false       # true only when Bowerbird runs it
 

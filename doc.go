@@ -1,4 +1,9 @@
-// Package disposabledomains is a Go port of propaganistas/laravel-disposable-email: a validation rule for Laravel for Go that rejects disposable email domains, with a bundled domain list, an update command, a whitelist, subdomain matching and MX inspection. Community package, not affiliated with Laravel.
+// Package disposable decides whether an email address uses a disposable domain, with a bundled
+// domain list, sources to update it from, a whitelist, subdomain matching and MX inspection.
+//
+// It is the framework-free core of a Go port of propaganistas/laravel-disposable-email. The
+// laraveldisposable package installs it in Laravel for Go. Community package, not affiliated
+// with Laravel.
 //
 // Upstream: https://github.com/Propaganistas/Laravel-Disposable-Email
-package disposabledomains
+package disposable

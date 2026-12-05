@@ -11,8 +11,8 @@ url = "https://github.com/Propaganistas/Laravel-Disposable-Email"
 
 [environment]
 # The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
-image = "dunglas/frankenphp:1.13.1-php8.4-bookworm@sha256:433c1d21d37e256069cd65fbb475cc0d2f75240e49a20584712bbe155b033814"
-php = "8.4"
+image = "dunglas/frankenphp:1.13.1-php8.5-bookworm@sha256:0e36938ef0ec00d872c1cbadecf3fdcea15e445b9d86e0f2fc8ab07ed17686de"
+php = "8.5"
 
 [environment.packages]
 "propaganistas/laravel-disposable-email" = "3.0.1"
@@ -30,12 +30,325 @@ source = "self"
 level = "partial"
 verified = 2026-12-04
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
+# One row per upstream ability. The Rust port owns the fixtures and the ids; this port uses the
+# same ids and pins the owner's fixtures with `scripts/kit parity sync`.
+# A covered row names specific tests or cases: `disposable_test.go::TestIsDisposable/quoted_local_part`,
+# `testdata/conformance/cases/rule.json#rule-quoted-local-part`.
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of propaganistas/laravel-disposable-email"
+id = "disposable.config.sources"
+upstream = "sources (default: jsDelivr URL of disposable/disposable-email-domains domains.json)"
 status = "planned"
 core = true
+
+[[ability]]
+id = "disposable.config.source_legacy"
+upstream = "source (legacy single-source fallback in disposable:update, default: unset)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.config.fetcher"
+upstream = "fetcher (default: Fetcher\\DefaultFetcher::class)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.config.storage"
+upstream = "storage (default: storage_path('framework/disposable_domains.json'))"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.config.whitelist"
+upstream = "whitelist (default: [])"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.config.include_subdomains"
+upstream = "include_subdomains (default: false)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.config.cache_enabled"
+upstream = "cache.enabled (default: true)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.config.cache_store"
+upstream = "cache.store (default: 'default')"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.config.cache_key"
+upstream = "cache.key (default: 'disposable_email:domains')"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.domains.construct"
+upstream = "new DisposableDomains(?Cache $cache = null)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.domains.bundled"
+upstream = "Bundled domains.json, used when the storage file does not exist"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.domains.is_disposable"
+upstream = "DisposableDomains::isDisposable(string $email, bool $checkMx = false)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.domains.is_not_disposable"
+upstream = "DisposableDomains::isNotDisposable(string $email, bool $checkMx = false)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.domains.is_indisposable"
+upstream = "DisposableDomains::isIndisposable(string $email, bool $checkMx = false)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.domains.subdomains"
+upstream = "Label-boundary subdomain matching, with and without include_subdomains"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.domains.whitelist"
+upstream = "Whitelisted domains are removed from the list, and their unlisted subdomains pass"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.domains.mx_inspection"
+upstream = "MX targets are resolved, lowercased, deduplicated and matched at label boundaries"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.domains.mx_memoization"
+upstream = "In-memory $mxCache of resolved MX targets, keyed by domain"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.domains.mx_resolver"
+upstream = "DisposableDomains::setMxResolver(Closure $resolver)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.domains.get_domains"
+upstream = "DisposableDomains::getDomains()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.domains.bootstrap"
+upstream = "DisposableDomains::bootstrap()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.domains.get_whitelist"
+upstream = "DisposableDomains::getWhitelist()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.domains.set_whitelist"
+upstream = "DisposableDomains::setWhitelist(array $whitelist)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.domains.get_include_subdomains"
+upstream = "DisposableDomains::getIncludeSubdomains()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.domains.set_include_subdomains"
+upstream = "DisposableDomains::setIncludeSubdomains(bool $includeSubdomains)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.storage.load"
+upstream = "getFromStorage(): the storage file, else the bundled list, minus the whitelist"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.storage.save"
+upstream = "DisposableDomains::saveToStorage(array $domains)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.storage.flush"
+upstream = "DisposableDomains::flushStorage()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.storage.get_path"
+upstream = "DisposableDomains::getStoragePath()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.storage.set_path"
+upstream = "DisposableDomains::setStoragePath($path)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.cache.load"
+upstream = "getFromCache(): a cached non-empty array is used as the list"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.cache.save"
+upstream = "DisposableDomains::saveToCache(?array $domains = null)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.cache.flush"
+upstream = "DisposableDomains::flushCache()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.cache.invalid_recovery"
+upstream = "A string or empty cache value is flushed and the list is loaded from storage"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.cache.get_key"
+upstream = "DisposableDomains::getCacheKey()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.cache.set_key"
+upstream = "DisposableDomains::setCacheKey($key)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.fetcher.contract"
+upstream = "Contracts\\Fetcher::handle($url): array"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.fetcher.default"
+upstream = "Fetcher\\DefaultFetcher::handle($url)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.command.update"
+upstream = "php artisan disposable:update"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.command.update_multi_source"
+upstream = "disposable:update with several sources"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.command.update_failure_preserves_storage"
+upstream = "disposable:update leaves the stored list untouched when a fetch fails"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.rule.validate"
+upstream = "Indisposable::validate(): a disposable address fails"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.rule.email_check"
+upstream = "Indisposable::validate(): a value that fails the email rule fails with the email message"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.rule.mx"
+upstream = "Indisposable::inspectMxRecords() and the indisposable:mx parameter"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.rule.parameters"
+upstream = "Indisposable::setParameters($parameters)"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.rule.string_alias"
+upstream = "Validator::extend('indisposable'): the 'indisposable' string rule"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.rule.message"
+upstream = "$fail('validation.indisposable')->translate()"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.provider.register"
+upstream = "DisposableEmailServiceProvider::register()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.provider.boot"
+upstream = "DisposableEmailServiceProvider::boot()"
+status = "planned"
+core = true
+
+[[ability]]
+id = "disposable.provider.discovery"
+upstream = "Composer extra.laravel.providers auto-discovery"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.provider.publish_config"
+upstream = "php artisan vendor:publish --tag=laravel-disposable-email"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.container.binding"
+upstream = "The disposable_email.domains singleton and its DisposableDomains::class alias"
+status = "planned"
+core = false
+
+[[ability]]
+id = "disposable.facade"
+upstream = "Facades\\DisposableDomains"
+status = "planned"
+core = false
+

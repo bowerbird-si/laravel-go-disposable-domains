@@ -1,0 +1,2 @@
+# The bundled list is generated: scripts/update-domains.sh rewrites it whole.
+data/domains.json linguist-generated=true
