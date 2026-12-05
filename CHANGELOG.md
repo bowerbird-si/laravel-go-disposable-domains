@@ -11,3 +11,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 - The coverage matrix of propaganistas/laravel-disposable-email 3.0.1, with the ability ids the Rust port owns.
 - The bundled disposable domain list (`data/domains.json`), byte-identical to the PHP package's file, with the script that regenerates it (`scripts/update-domains.sh`).
 - `disposable.Parse`, which decodes a domain list and refuses anything but a JSON array of non-empty strings.
+- The framework-free `disposable` package: `New` with options for the whitelist, subdomain matching, the storage file, the cache, the sources, the fetcher and the MX resolver; the checks `IsDisposable`, `IsNotDisposable` and `IsIndisposable` with `CheckMX`; `Bootstrap`, `Domains`, `Fetch`, `Update`, `SaveToStorage`, `FlushStorage`, `SaveToCache` and `FlushCache`; `DefaultFetcher`.
+- `WithErrorHandler`, which receives load errors that happen during a check, once per distinct error.
+- Fuzz targets for the list parser, the email domain split and normalisation, and the matching: `FuzzParse`, `FuzzEmailDomain`, `FuzzIsDisposable`.
+- The threat model in `design/threat-model.md`.

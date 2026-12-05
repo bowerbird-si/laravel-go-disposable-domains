@@ -28,29 +28,35 @@ source = "self"
 
 [parity]
 level = "partial"
-verified = 2026-12-04
+verified = 2026-12-05
 
 # One row per upstream ability. The Rust port owns the fixtures and the ids; this port uses the
 # same ids and pins the owner's fixtures with `scripts/kit parity sync`.
-# A covered row names specific tests or cases: `disposable_test.go::TestIsDisposable/quoted_local_part`,
+# A covered row names specific tests or cases: `check_test.go::TestIsDisposable/listed`,
 # `testdata/conformance/cases/rule.json#rule-quoted-local-part`.
+# A row is covered when the port gives PHP's answer for the inputs the PHP package documents and
+# tests; each deliberate difference has its own diverged row once the fixture owner adds it.
+
 [[ability]]
 id = "disposable.config.sources"
 upstream = "sources (default: jsDelivr URL of disposable/disposable-email-domains domains.json)"
-status = "planned"
+status = "covered"
 core = true
+tests = ["options_test.go::TestDefaults", "fetch_test.go::TestFetch", "load_test.go::TestSettingsAreCopies"]
 
 [[ability]]
 id = "disposable.config.source_legacy"
 upstream = "source (legacy single-source fallback in disposable:update, default: unset)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "No Go release had the single-source key, so there is nothing to stay compatible with: DISPOSABLE_SOURCES lists every source."
 
 [[ability]]
 id = "disposable.config.fetcher"
 upstream = "fetcher (default: Fetcher\\DefaultFetcher::class)"
-status = "planned"
+status = "covered"
 core = false
+tests = ["fetch_test.go::TestFetch", "fetch_test.go::TestNewDefaultFetcherRejectsInvalidOptions", "options_test.go::TestNewRejectsInvalidOptions/nil fetcher"]
 
 [[ability]]
 id = "disposable.config.storage"
@@ -61,14 +67,16 @@ core = true
 [[ability]]
 id = "disposable.config.whitelist"
 upstream = "whitelist (default: [])"
-status = "planned"
+status = "covered"
 core = true
+tests = ["check_test.go::TestIsDisposable/whitelisted", "load_test.go::TestWhitelistAppliesToEverySource"]
 
 [[ability]]
 id = "disposable.config.include_subdomains"
 upstream = "include_subdomains (default: false)"
-status = "planned"
+status = "covered"
 core = true
+tests = ["check_test.go::TestIsDisposable/subdomain off", "check_test.go::TestIsDisposable/subdomain on"]
 
 [[ability]]
 id = "disposable.config.cache_enabled"
@@ -91,176 +99,212 @@ core = false
 [[ability]]
 id = "disposable.domains.construct"
 upstream = "new DisposableDomains(?Cache $cache = null)"
-status = "planned"
+status = "covered"
 core = false
+tests = ["options_test.go::TestNewRejectsInvalidOptions", "load_test.go::TestSettingsAreCopies", "load_test.go::TestLoadOrder"]
 
 [[ability]]
 id = "disposable.domains.bundled"
 upstream = "Bundled domains.json, used when the storage file does not exist"
-status = "planned"
+status = "covered"
 core = true
+tests = ["data_test.go::TestBundledMatchesProvenance", "check_test.go::TestBundledList", "load_test.go::TestLoadOrder/bundled without a storage file"]
 
 [[ability]]
 id = "disposable.domains.is_disposable"
 upstream = "DisposableDomains::isDisposable(string $email, bool $checkMx = false)"
-status = "planned"
+status = "covered"
 core = true
+tests = ["check_test.go::TestIsDisposable", "domain_test.go::TestEmailDomain", "fuzz_test.go::FuzzIsDisposable"]
 
 [[ability]]
 id = "disposable.domains.is_not_disposable"
 upstream = "DisposableDomains::isNotDisposable(string $email, bool $checkMx = false)"
-status = "planned"
+status = "covered"
 core = true
+tests = ["check_test.go::TestIsDisposable/listed", "check_test.go::TestIsDisposable/not listed"]
 
 [[ability]]
 id = "disposable.domains.is_indisposable"
 upstream = "DisposableDomains::isIndisposable(string $email, bool $checkMx = false)"
-status = "planned"
+status = "covered"
 core = false
+tests = ["check_test.go::TestIsDisposable/listed", "check_test.go::TestIsDisposable/not listed"]
 
 [[ability]]
 id = "disposable.domains.subdomains"
 upstream = "Label-boundary subdomain matching, with and without include_subdomains"
-status = "planned"
+status = "covered"
 core = true
+tests = ["check_test.go::TestIsDisposable/subdomain on", "check_test.go::TestIsDisposable/public suffix listed off", "fuzz_test.go::FuzzIsDisposable"]
 
 [[ability]]
 id = "disposable.domains.whitelist"
 upstream = "Whitelisted domains are removed from the list, and their unlisted subdomains pass"
-status = "planned"
+status = "covered"
 core = true
+tests = ["check_test.go::TestIsDisposable/whitelist parent allows other subdomains", "check_test.go::TestIsDisposable/whitelist parent still rejects a listed subdomain", "load_test.go::TestWhitelistAppliesToEverySource"]
 
 [[ability]]
 id = "disposable.domains.mx_inspection"
 upstream = "MX targets are resolved, lowercased, deduplicated and matched at label boundaries"
-status = "planned"
+status = "covered"
 core = true
+tests = ["mx_test.go::TestCheckMX", "mx_test.go::TestCheckMXFailsOpen", "mx_test.go::TestCheckMXResolverSeesASCIIName"]
 
 [[ability]]
 id = "disposable.domains.mx_memoization"
 upstream = "In-memory $mxCache of resolved MX targets, keyed by domain"
-status = "planned"
+status = "diverged"
 core = false
+reason = "MX answers are not memoised: a Go service lives for the whole process, so the memo would grow with every submitted domain and keep stale answers; the resolver's own cache serves repeats."
+tests = ["mx_test.go::TestCheckMX"]
 
 [[ability]]
 id = "disposable.domains.mx_resolver"
 upstream = "DisposableDomains::setMxResolver(Closure $resolver)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "The resolver is a construction option (WithMXResolver), not a setter on a live object: the service is immutable and safe for concurrent use."
+tests = ["mx_test.go::TestCheckMX"]
 
 [[ability]]
 id = "disposable.domains.get_domains"
 upstream = "DisposableDomains::getDomains()"
-status = "planned"
+status = "covered"
 core = false
+tests = ["check_test.go::TestDomainsReturnsStoredEntries", "fuzz_test.go::FuzzIsDisposable"]
 
 [[ability]]
 id = "disposable.domains.bootstrap"
 upstream = "DisposableDomains::bootstrap()"
-status = "planned"
+status = "covered"
 core = false
+tests = ["load_test.go::TestLoadOrder", "load_test.go::TestBootstrapReloads"]
 
 [[ability]]
 id = "disposable.domains.get_whitelist"
 upstream = "DisposableDomains::getWhitelist()"
-status = "planned"
+status = "covered"
 core = false
+tests = ["load_test.go::TestSettingsAreCopies"]
 
 [[ability]]
 id = "disposable.domains.set_whitelist"
 upstream = "DisposableDomains::setWhitelist(array $whitelist)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "The whitelist is a construction option (WithWhitelist): the service is immutable, so it cannot change on a live object."
+tests = ["load_test.go::TestWhitelistAppliesToEverySource"]
 
 [[ability]]
 id = "disposable.domains.get_include_subdomains"
 upstream = "DisposableDomains::getIncludeSubdomains()"
-status = "planned"
+status = "covered"
 core = false
+tests = ["load_test.go::TestSettingsAreCopies"]
 
 [[ability]]
 id = "disposable.domains.set_include_subdomains"
 upstream = "DisposableDomains::setIncludeSubdomains(bool $includeSubdomains)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Subdomain matching is a construction option (WithIncludeSubdomains): the service is immutable, so it cannot change on a live object."
+tests = ["check_test.go::TestIsDisposable/subdomain on"]
 
 [[ability]]
 id = "disposable.storage.load"
 upstream = "getFromStorage(): the storage file, else the bundled list, minus the whitelist"
-status = "planned"
+status = "covered"
 core = true
+tests = ["load_test.go::TestLoadOrder", "load_test.go::TestInvalidStorageFallsBackToBundled", "check_test.go::TestDirectoryAsStorageUsesBundledList"]
 
 [[ability]]
 id = "disposable.storage.save"
 upstream = "DisposableDomains::saveToStorage(array $domains)"
-status = "planned"
+status = "covered"
 core = true
+tests = ["store_test.go::TestSaveToStorage", "store_test.go::TestSaveToStorageRefusesInvalidLists", "store_test.go::TestSaveToStorageWriteFailureKeepsTheOldFile"]
 
 [[ability]]
 id = "disposable.storage.flush"
 upstream = "DisposableDomains::flushStorage()"
-status = "planned"
+status = "covered"
 core = false
+tests = ["load_test.go::TestFlushStorageReloads", "check_test.go::TestDirectoryAsStorageUsesBundledList"]
 
 [[ability]]
 id = "disposable.storage.get_path"
 upstream = "DisposableDomains::getStoragePath()"
-status = "planned"
+status = "covered"
 core = false
+tests = ["store_test.go::TestSaveToStorage", "load_test.go::TestSettingsAreCopies"]
 
 [[ability]]
 id = "disposable.storage.set_path"
 upstream = "DisposableDomains::setStoragePath($path)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "The storage path is a construction option (WithStoragePath): the service is immutable, so it cannot change on a live object."
+tests = ["store_test.go::TestSaveToStorage"]
 
 [[ability]]
 id = "disposable.cache.load"
 upstream = "getFromCache(): a cached non-empty array is used as the list"
-status = "planned"
+status = "covered"
 core = false
+tests = ["load_test.go::TestLoadOrder/cache first", "load_test.go::TestCacheReadError"]
 
 [[ability]]
 id = "disposable.cache.save"
 upstream = "DisposableDomains::saveToCache(?array $domains = null)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "The Laravel for Go cache has no entry without an expiry, so a saved list lives 30 days (DefaultCacheTTL) instead of forever; a load refills it when it is gone."
+tests = ["store_test.go::TestSaveToCacheAndFlushCache", "store_test.go::TestSaveToStorage"]
 
 [[ability]]
 id = "disposable.cache.flush"
 upstream = "DisposableDomains::flushCache()"
-status = "planned"
+status = "covered"
 core = false
+tests = ["store_test.go::TestSaveToCacheAndFlushCache", "store_test.go::TestSaveToStorageWithoutStoragePath"]
 
 [[ability]]
 id = "disposable.cache.invalid_recovery"
 upstream = "A string or empty cache value is flushed and the list is loaded from storage"
-status = "planned"
+status = "covered"
 core = false
+tests = ["load_test.go::TestInvalidCacheValueIsForgotten"]
 
 [[ability]]
 id = "disposable.cache.get_key"
 upstream = "DisposableDomains::getCacheKey()"
-status = "planned"
+status = "covered"
 core = false
+tests = ["load_test.go::TestSettingsAreCopies", "store_test.go::TestSaveToCacheAndFlushCache"]
 
 [[ability]]
 id = "disposable.cache.set_key"
 upstream = "DisposableDomains::setCacheKey($key)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "The cache key is a construction option (WithCacheKey): the service is immutable, so it cannot change on a live object."
+tests = ["store_test.go::TestSaveToCacheAndFlushCache"]
 
 [[ability]]
 id = "disposable.fetcher.contract"
 upstream = "Contracts\\Fetcher::handle($url): array"
-status = "planned"
+status = "covered"
 core = false
+tests = ["fetch_test.go::TestFetch", "fetch_test.go::TestUpdateFailurePreservesStorage"]
 
 [[ability]]
 id = "disposable.fetcher.default"
 upstream = "Fetcher\\DefaultFetcher::handle($url)"
-status = "planned"
+status = "covered"
 core = true
+tests = ["fetch_test.go::TestDefaultFetcherHTTP", "fetch_test.go::TestDefaultFetcherFile", "list_test.go::TestParse", "list_test.go::FuzzParse"]
 
 [[ability]]
 id = "disposable.command.update"
@@ -271,14 +315,16 @@ core = true
 [[ability]]
 id = "disposable.command.update_multi_source"
 upstream = "disposable:update with several sources"
-status = "planned"
+status = "covered"
 core = false
+tests = ["fetch_test.go::TestUpdate", "fetch_test.go::TestFetch"]
 
 [[ability]]
 id = "disposable.command.update_failure_preserves_storage"
 upstream = "disposable:update leaves the stored list untouched when a fetch fails"
-status = "planned"
+status = "covered"
 core = false
+tests = ["fetch_test.go::TestUpdateFailurePreservesStorage"]
 
 [[ability]]
 id = "disposable.rule.validate"
@@ -301,20 +347,23 @@ core = true
 [[ability]]
 id = "disposable.rule.parameters"
 upstream = "Indisposable::setParameters($parameters)"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Laravel for Go rules take typed options: Indisposable{}.InspectMXRecords() is the equivalent of the mx parameter, and other parameters have no meaning."
 
 [[ability]]
 id = "disposable.rule.string_alias"
 upstream = "Validator::extend('indisposable'): the 'indisposable' string rule"
-status = "planned"
+status = "diverged"
 core = true
+reason = "Laravel for Go has no registry of string rule names to extend; the typed Indisposable rule is the only form."
 
 [[ability]]
 id = "disposable.rule.message"
 upstream = "$fail('validation.indisposable')->translate()"
-status = "planned"
+status = "diverged"
 core = false
+reason = "There is no translation lookup for package rules in Laravel for Go: the rule carries DefaultMessage, which Message(text) replaces, instead of a translation key."
 
 [[ability]]
 id = "disposable.provider.register"
@@ -331,14 +380,16 @@ core = true
 [[ability]]
 id = "disposable.provider.discovery"
 upstream = "Composer extra.laravel.providers auto-discovery"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Laravel for Go has no provider auto-discovery: the application lists the package in laravel.Options.Packages."
 
 [[ability]]
 id = "disposable.provider.publish_config"
 upstream = "php artisan vendor:publish --tag=laravel-disposable-email"
-status = "planned"
+status = "diverged"
 core = false
+reason = "Laravel for Go has no config file to publish: the package reads environment variables, and New's configure functions change them in code."
 
 [[ability]]
 id = "disposable.container.binding"
@@ -351,4 +402,3 @@ id = "disposable.facade"
 upstream = "Facades\\DisposableDomains"
 status = "planned"
 core = false
-

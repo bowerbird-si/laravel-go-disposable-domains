@@ -1,0 +1,5 @@
+go test fuzz v1
+
+string("user@bad_.ünïcøde.example")
+string("[\"ünïcøde.example\"]")
+bool(true)

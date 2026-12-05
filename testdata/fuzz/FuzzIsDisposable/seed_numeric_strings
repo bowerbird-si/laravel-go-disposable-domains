@@ -1,0 +1,5 @@
+go test fuzz v1
+
+string("x@1e3")
+string("[\"1000\",\"1e3\"]")
+bool(false)
