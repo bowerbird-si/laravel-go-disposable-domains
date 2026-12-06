@@ -8,39 +8,47 @@ import (
 )
 
 // An option with an invalid value stops New, so a mistake surfaces at construction and not at
-// the first check.
+// the first check. A nil option is skipped.
 func TestNewRejectsInvalidOptions(t *testing.T) {
 	tests := map[string][]disposable.Option{
-		"empty cache key":          {disposable.WithCacheKey("")},
-		"zero cache TTL":           {disposable.WithCacheTTL(0)},
-		"negative refresh":         {disposable.WithRefreshInterval(-time.Second)},
-		"zero MX timeout":          {disposable.WithMXTimeout(0)},
-		"empty source":             {disposable.WithSources("https://lists.example", "")},
-		"nil fetcher":              {disposable.WithFetcher(nil)},
-		"nil MX resolver":          {disposable.WithMXResolver(nil)},
-		"nil error handler":        {disposable.WithErrorHandler(nil)},
+		"empty cache key":     {disposable.WithCacheKey("")},
+		"zero cache TTL":      {disposable.WithCacheTTL(0)},
+		"negative refresh":    {disposable.WithRefreshInterval(-time.Second)},
+		"zero MX timeout":     {disposable.WithMXTimeout(0)},
+		"empty source":        {disposable.WithSources("https://lists.example", "")},
+		"nil fetcher":         {disposable.WithFetcher(nil)},
+		"nil MX resolver":     {disposable.WithMXResolver(nil)},
+		"nil error handler":   {disposable.WithErrorHandler(nil)},
+		"cache without a key": {disposable.WithCache(nil), disposable.WithCacheKey("")},
+	}
+	for name, opts := range tests {
+		t.Run(name, func(t *testing.T) {
+			if d, err := disposable.New(append([]disposable.Option{nil}, opts...)...); err == nil {
+				t.Errorf("New returned %v and no error", d)
+			}
+		})
+	}
+}
+
+// These values are valid: an option may be nil, and a refresh interval of zero loads once.
+func TestNewAcceptsEdgeOptions(t *testing.T) {
+	tests := map[string][]disposable.Option{
 		"no sources":               {disposable.WithSources()},
-		"cache without a key":      {disposable.WithCache(nil), disposable.WithCacheKey("")},
-		"zero refresh is allowed":  {disposable.WithRefreshInterval(0)},
-		"no whitelist is fine":     {disposable.WithWhitelist()},
+		"zero refresh":             {disposable.WithRefreshInterval(0)},
+		"no whitelist":             {disposable.WithWhitelist()},
 		"whitelist with junk":      {disposable.WithWhitelist("yopmail.com", "", "@x")},
 		"a longer refresh is fine": {disposable.WithRefreshInterval(time.Hour)},
 	}
 	for name, opts := range tests {
-		d, err := disposable.New(append([]disposable.Option{nil}, opts...)...)
-		switch name {
-		case "zero refresh is allowed", "no whitelist is fine", "whitelist with junk", "a longer refresh is fine", "no sources":
+		t.Run(name, func(t *testing.T) {
+			d, err := disposable.New(append([]disposable.Option{nil}, opts...)...)
 			if err != nil {
-				t.Errorf("%s: New = %v, want no error", name, err)
+				t.Fatalf("New = %v", err)
 			}
-			if name == "no sources" && (d == nil || len(d.Sources()) != 0) {
-				t.Errorf("%s: Sources() = %v", name, d)
+			if name == "no sources" && len(d.Sources()) != 0 {
+				t.Errorf("Sources() = %q", d.Sources())
 			}
-		default:
-			if err == nil {
-				t.Errorf("%s: New returned no error", name)
-			}
-		}
+		})
 	}
 }
 

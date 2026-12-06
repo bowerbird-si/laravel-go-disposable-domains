@@ -126,7 +126,11 @@ core = true
 tests = [
   "check_test.go::TestIsDisposable",
   "domain_test.go::TestEmailDomain",
+  "domain_test.go::TestKeysKeepIdentitiesApart",
+  "bounds_test.go::TestEmailBound",
+  "bounds_test.go::TestEntryBound",
   "fuzz_test.go::FuzzIsDisposable",
+  "fuzz_test.go::FuzzMXHostKeys",
   "testdata/conformance/matching.json#matching-exact-yopmail",
   "testdata/conformance/matching.json#matching-quoted-at-in-local-part",
 ]
@@ -269,6 +273,8 @@ tests = [
   "store_test.go::TestSaveToStorage",
   "store_test.go::TestSaveToStorageRefusesInvalidLists",
   "store_test.go::TestSaveToStorageWriteFailureKeepsTheOldFile",
+  "bounds_test.go::TestSavedListSurvivesACacheThatRefusedIt",
+  "bounds_test.go::TestFlushStorageRacesWithSaves",
   "testdata/conformance/storage_cache.json#storage-save-writes-file-and-evicts-cache",
 ]
 
@@ -314,8 +320,8 @@ id = "disposable.cache.save"
 upstream = "DisposableDomains::saveToCache(?array $domains = null)"
 status = "diverged"
 core = false
-reason = "The Laravel for Go cache has no entry without an expiry, so a saved list lives 30 days (DefaultCacheTTL) instead of until the next update; after that the list comes from the storage file or the bundled list."
-tests = ["store_test.go::TestSaveToCacheAndFlushCache", "store_test.go::TestSaveToStorage"]
+reason = "The Laravel for Go cache has no entry without an expiry, so a saved list lives 30 days (DefaultCacheTTL) instead of until the next update. SaveToCache refuses an empty list with an error where PHP ignored it: the cached list stays in both."
+tests = ["store_test.go::TestSaveToCacheAndFlushCache", "bounds_test.go::TestSavedListSurvivesACacheThatRefusedIt", "testdata/conformance/storage_cache.json#cache-save-and-flush"]
 
 [[ability]]
 id = "disposable.cache.flush"
@@ -373,6 +379,8 @@ core = true
 tests = [
   "fetch_test.go::TestDefaultFetcherHTTP",
   "fetch_test.go::TestDefaultFetcherFile",
+  "fetch_test.go::TestSourceErrorsCarryNoURL",
+  "openfile_unix_test.go::TestFIFOAsSourceIsRefusedWithoutBlocking",
   "list_test.go::TestParse",
   "list_test.go::FuzzParse",
   "testdata/conformance/fetcher_command.json#fetcher-default-valid-local",
@@ -432,6 +440,7 @@ upstream = "Indisposable::validate(): a value that fails the email rule fails wi
 status = "covered"
 tests = [
   "laraveldisposable/rule_test.go::TestIndisposable/not-an-email",
+  "laraveldisposable/rule_test.go::TestIndisposableRejectsOversizedValues",
   "laraveldisposable/rule_test.go::TestIndisposableMessage",
   "testdata/conformance/validation.json#validation-non-email-string-fails-email-rule",
   "testdata/conformance/validation.json#validation-array-value-fails-email-rule",

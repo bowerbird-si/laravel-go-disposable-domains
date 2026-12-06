@@ -25,7 +25,8 @@ var (
 	// ErrTooLarge reports a source, a stored list or a cached list over MaxListBytes, or a source
 	// over the fetcher's own limit.
 	ErrTooLarge = errors.New("disposable: the list is too large")
-	// ErrCacheWrite reports a list that is saved but could not be put in the cache. Other
-	// processes read the previous list until the next update succeeds.
+	// ErrCacheWrite reports a list that is saved but could not be put in the cache. The process
+	// that saved it keeps the list and reads the storage file instead of the cache; other
+	// processes read the previous cached list until an update reaches the cache.
 	ErrCacheWrite = errors.New("disposable: the cache was not updated")
 )

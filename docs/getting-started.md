@@ -107,12 +107,18 @@ and exits 0. Any failure exits 1 without the last line:
 
 - With no sources, it says "No sources are configured: set DISPOSABLE_SOURCES." and writes nothing.
 - When a source cannot be fetched or does not hold a JSON array of non-empty domains, nothing is written and
-  the stored list stays as it was. An empty result and a list over 8 MiB are refused the same way.
-- When the file is saved but the cache cannot take the list, the save stays and the output says so. Other
-  processes read the previous list from the cache until the next update succeeds.
+  the stored list stays as it was. An empty result and a list over 8 MiB are refused the same way. The
+  output names the failing source by its position and gives the category; it never repeats the source, whose
+  URL can carry credentials or a token in its query.
+- When the file is saved but the cache cannot take the list, the save stays and the output says so. The
+  process that ran the update keeps the saved list and reads the storage file until a write reaches the
+  cache again; other processes read the previous cached list until the next update succeeds.
 
 The process that ran the update uses the new list at once. Other processes pick it up from the cache, or
 from the storage file, at their next reload (once a minute by default).
+
+Over a shared cache, a second `disposable:update` that starts while one is running exits 1 with "Another
+disposable:update is already running.": two updates cannot publish their lists in opposite orders.
 
 The application decides when the update runs. To run it daily, schedule it in `laravel.Options.Schedule`:
 
@@ -134,7 +140,7 @@ Settings come from environment variables. Defaults are in the second column.
 | --- | --- | --- |
 | `DISPOSABLE_SOURCES` | `https://cdn.jsdelivr.net/gh/disposable/disposable-email-domains@master/domains.json` | Comma-separated sources for `disposable:update`: http and https URLs, or local paths. Unset, blank, `null` and `empty` all select the default. |
 | `DISPOSABLE_STORAGE` | `storage/framework/disposable_domains.json` | The file `disposable:update` writes. A relative path is relative to the application's base path. |
-| `DISPOSABLE_WHITELIST` | empty | Comma-separated domains that are never disposable. |
+| `DISPOSABLE_WHITELIST` | empty | Comma-separated domains that are removed from the list. |
 | `DISPOSABLE_INCLUDE_SUBDOMAINS` | `false` | A subdomain of a listed domain is disposable too. |
 | `DISPOSABLE_CACHE_ENABLED` | `true` | Keep the list in the application's cache, shared between processes. |
 | `DISPOSABLE_CACHE_STORE` | the application's default store | Another cache store, by name. |
@@ -161,13 +167,19 @@ The service loads the list on the first check: from the cache when it is enabled
 else from the storage file, else the bundled list. A cached value that is not a valid list is removed.
 
 A storage file that is corrupt, empty or over 8 MiB is not used: the check falls back to the bundled list and
-the error is reported once per distinct message. Loading never writes the cache; only an update or a save
-does, so a process that reads an old storage file cannot replace a newer list for everyone.
+the error is reported once per distinct message. A path that holds a directory reads as no storage file, as
+in PHP; a FIFO or a device is reported, and opening it never waits. Loading never writes the cache; only an
+update or a save does, so a process that reads an old storage file cannot replace a newer list for everyone.
+
+The cache key is trusted: whoever can write it chooses the list, because a cached list comes before the
+storage file. Give write access to the cache store only to the application and to what runs its updates.
 
 ## The whitelist and subdomains
 
-Whitelisted domains are never disposable. A whitelist entry matches like a list entry: case-insensitively
-and in any spelling. A listed subdomain of a whitelisted domain is still disposable.
+A whitelist entry is removed from the list, and it matches like a list entry: case-insensitively and in any
+spelling. An address on that domain then passes, unless something else rejects it: a subdomain of it that is
+listed in its own right, or with MX inspection a mail host on a listed domain. With subdomain matching on,
+the unlisted subdomains of a whitelisted domain pass as well.
 
 ```sh
 DISPOSABLE_WHITELIST=yopmail.com,mailinator.com
@@ -183,10 +195,15 @@ records of the email domain. When one of its mail hosts is on the list, or is a 
 the address is disposable. This catches a domain whose mail a disposable service handles.
 
 - A listed domain is decided without a lookup.
-- Each lookup is bounded by `DISPOSABLE_MX_TIMEOUT` (5 seconds), and a service runs at most 64 at a time.
+- Each lookup gets a context that ends after `DISPOSABLE_MX_TIMEOUT` (5 seconds), and a service runs at
+  most 64 at a time. The default resolver honours that deadline; a custom resolver that ignores its context
+  is not stopped.
 - A lookup that fails, times out or cannot start gives no MX verdict. The domain is still checked by its own
   name, so a listed domain is always rejected.
 - MX hosts are checked even when the email domain is whitelisted, as in PHP.
+
+An address over 4096 bytes (`disposable.MaxEmailBytes`) fails the rule as an invalid address before the
+email rule reads it.
 
 Each inspection adds a DNS query to the validation. It is off by default.
 

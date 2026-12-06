@@ -44,17 +44,20 @@ func (r Indisposable) Message(text string) Indisposable {
 }
 
 // Validate implements validation.Rule, PHP's Indisposable::validate.
+//
+// A value over disposable.MaxEmailBytes is not an address: it fails with the email rule's
+// message before the email rule reads it.
 func (r Indisposable) Validate(ctx context.Context, field validation.Field) error {
+	if field.Value != nil && reflect.ValueOf(field.Value).Kind() == reflect.String && reflect.ValueOf(field.Value).Len() > disposable.MaxEmailBytes {
+		return &validation.Failure{Rule: "email"}
+	}
 	if err := rule.Email.Validate(ctx, field); err != nil {
 		return err
 	}
 	// The same string the email rule read, also for a defined string type.
-	var email string
-	switch value := field.Value.(type) {
-	case string:
-		email = value
-	default:
-		email = reflect.ValueOf(value).String()
+	email, ok := field.Value.(string)
+	if !ok {
+		email = reflect.ValueOf(field.Value).String()
 	}
 	var opts []disposable.CheckOption
 	if r.mx {

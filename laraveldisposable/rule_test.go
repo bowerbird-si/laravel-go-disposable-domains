@@ -73,10 +73,12 @@ func TestIndisposable(t *testing.T) {
 		{email: "ada@скала-уфмс.рф", messages: []string{disposableMessage}, php: nil},
 	}
 	for _, tt := range tests {
-		passed, messages := check(ctx, t, tt.email, laraveldisposable.Indisposable{})
-		if passed != (len(tt.messages) == 0) || !slices.Equal(messages, tt.messages) {
-			t.Errorf("Indisposable{} on %q: passed %v with %q, want %q", tt.email, passed, messages, tt.messages)
-		}
+		t.Run(tt.email, func(t *testing.T) {
+			passed, messages := check(ctx, t, tt.email, laraveldisposable.Indisposable{})
+			if passed != (len(tt.messages) == 0) || !slices.Equal(messages, tt.messages) {
+				t.Errorf("Indisposable{} on %q: passed %v with %q, want %q", tt.email, passed, messages, tt.messages)
+			}
+		})
 	}
 
 	// rule.Required makes the field mandatory; the Indisposable rule itself does not.
@@ -87,6 +89,31 @@ func TestIndisposable(t *testing.T) {
 	}
 	if got := errs.Messages("email"); len(got) != 1 || !strings.HasSuffix(got[0], "field is required.") {
 		t.Errorf("a blank required field reports %q", got)
+	}
+}
+
+// A value over disposable.MaxEmailBytes is not an address: it fails with the email rule's
+// message, and the email rule itself never reads it.
+func TestIndisposableRejectsOversizedValues(t *testing.T) {
+	app, _ := newApp(t, nil)
+	ctx := scoped(app)
+	long := strings.Repeat("a", disposable.MaxEmailBytes)
+	for name, value := range map[string]any{
+		"long local part":  long + "@yopmail.com",
+		"long domain":      "ada@" + long + ".yopmail.com",
+		"defined type":     address(long),
+		"non-string value": []any{"array-value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			passed, messages := checkValue(ctx, t, value, laraveldisposable.Indisposable{}.Message("must not show"))
+			if passed || messages != emailMessage {
+				t.Errorf("the rule answered %v with %q, want the email rule's message", passed, messages)
+			}
+		})
+	}
+	// At the bound the address is still checked.
+	if passed, _ := checkValue(ctx, t, strings.Repeat("a", disposable.MaxEmailBytes-len("@yopmail.com"))+"@yopmail.com", laraveldisposable.Indisposable{}); passed {
+		t.Error("an address of exactly MaxEmailBytes on a listed domain passed")
 	}
 }
 
@@ -119,7 +146,7 @@ func TestIndisposableInspectMXRecords(t *testing.T) {
 	if passed, _ := check(ctx, t, "ada@forwarder.example", laraveldisposable.Indisposable{}.InspectMXRecords()); passed {
 		t.Error("a domain whose mail is handled by a listed host passed with InspectMXRecords")
 	}
-	if lookups == nil || lookups[0] != "forwarder.example" {
+	if lookups == nil || lookups[0] != "forwarder.example." { // The absolute name, with its root dot.
 		t.Errorf("the resolver saw %v", lookups)
 	}
 	lookups = nil

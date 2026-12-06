@@ -250,3 +250,58 @@ func TestUpdateFailurePreservesStorage(t *testing.T) {
 		t.Fatal("the list in use changed")
 	}
 }
+
+// A source can carry credentials in its user information and a token in its query. No error
+// repeats them: a failing source is named by its position, and an error gives its category.
+func TestSourceErrorsCarryNoURL(t *testing.T) {
+	const (
+		user  = "S3CRET-user"
+		token = "T0KEN-query"
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/list" {
+			_, _ = w.Write([]byte(`{"not":"a list"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { time.Sleep(2 * time.Second) }))
+	t.Cleanup(slow.Close)
+	sources := map[string]struct {
+		source   string
+		contains string
+	}{
+		"malformed URL":      {"http://" + user + ":pw@%zz%" + token + "/list.json", "not a valid URL"},
+		"unsupported scheme": {"ftp://" + user + ":" + token + "@lists.example/list.json", "only http and https"},
+		"transport failure":  {"http://" + user + ":pw@127.0.0.1:1/list.json?" + token, "the request failed"},
+		"timed out":          {slow.URL + "/list.json?" + token, "the request timed out"},
+		"non-2xx status":     {server.URL + "/missing?" + token, "status 404"},
+		"invalid list":       {server.URL + "/list?" + token, "not a JSON array"},
+		"missing local file": {filepath.Join(t.TempDir(), token, "missing.json"), "does not exist"},
+	}
+	ctx := context.Background()
+	for name, tt := range sources {
+		t.Run(name, func(t *testing.T) {
+			fetcher, err := disposable.NewDefaultFetcher(disposable.WithFetchTimeout(200 * time.Millisecond))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The first source is a local server with a valid list, so the second one is the failure.
+			first := listServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`["first.example"]`)) })
+			d, err := disposable.New(disposable.WithFetcher(fetcher), disposable.WithSources(first.URL, tt.source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = d.Fetch(ctx)
+			if err == nil || !strings.Contains(err.Error(), "source 2: ") || !strings.Contains(err.Error(), tt.contains) {
+				t.Fatalf("Fetch error = %v, want source 2 named with its category", err)
+			}
+			for _, leak := range []string{user, token, "pw@"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Errorf("the error repeats %q: %q", leak, err.Error())
+				}
+			}
+		})
+	}
+}

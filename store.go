@@ -13,16 +13,22 @@ import (
 	"time"
 )
 
-// errNotAFile reports a storage path that holds no regular file, which PHP treats as absent
-// through its is_file check.
+// errAbsent reports a storage path that holds a directory, which reads as no storage file, as
+// PHP's is_file check does.
+var errAbsent = errors.New("no storage file")
+
+// errNotAFile reports a storage path that holds something other than a regular file or a
+// directory, such as a FIFO or a device: unexpected, and reported.
 var errNotAFile = errors.New("not a regular file")
 
 // SaveToStorage writes domains to the storage file as a JSON array, makes them the list in this
 // process, and puts the same list in the cache: PHP's saveToStorage followed by bootstrap and
 // saveToCache.
 //
-// An empty list, an empty entry or a list over MaxListBytes is refused and nothing changes.
-// When the file is written but the cache cannot be updated, the error wraps ErrCacheWrite.
+// An empty list, an empty entry or a list over MaxListBytes is refused and nothing changes. A
+// missing parent directory is created. When the file is written but the cache cannot be
+// updated, the error wraps ErrCacheWrite: the list stays in use here, and this process reads
+// the storage file instead of the cache until an update reaches the cache again.
 func (d *Domains) SaveToStorage(ctx context.Context, domains []string) error {
 	data, err := encodeList(domains)
 	if err != nil {
@@ -50,21 +56,34 @@ func (d *Domains) commit(ctx context.Context, entries []string, data []byte) err
 	d.note(nil)
 	if d.cache != nil {
 		if err := d.cache.Put(ctx, d.cacheKey, data, d.cacheTTL); err != nil {
+			// The cache still holds the previous list, or nothing usable: a load
+			// must not bring it back over the list just saved.
+			d.cacheDistrusted.Store(true)
 			return fmt.Errorf("%w: the list is saved in %s: %w", ErrCacheWrite, d.storagePath, err)
 		}
+		d.cacheDistrusted.Store(false)
 	}
 	return nil
 }
 
-// FlushStorage removes the storage file, PHP's flushStorage. A missing file is not an error, and
-// neither is a path that is not a regular file. The next check reloads the list; PHP waited for
-// bootstrap.
+// FlushStorage removes the storage file, PHP's flushStorage. A missing file is not an error,
+// and neither is a path that is no regular file. The next check reloads the list; PHP waited
+// for bootstrap. It takes the lock of the write path, so it cannot interleave with a save and
+// leave the saved list in use without its file.
 func (d *Domains) FlushStorage() error {
 	if d.storagePath == "" {
 		return nil
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	info, err := os.Stat(d.storagePath)
-	if err != nil || !info.Mode().IsRegular() {
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("disposable: checking the storage file %s: %w", d.storagePath, err)
+	}
+	if !info.Mode().IsRegular() {
 		return nil
 	}
 	if err := os.Remove(d.storagePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -74,20 +93,14 @@ func (d *Domains) FlushStorage() error {
 	return nil
 }
 
-// readStorage reads the storage file, if there is a regular file at path.
+// readStorage reads the storage file, if there is a regular file at path. A directory gives
+// errAbsent; another file type gives an error wrapping errNotAFile.
 func readStorage(path string) ([]byte, error) {
-	file, err := os.Open(path)
+	file, info, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is a %s", errNotAFile, path, info.Mode().Type())
-	}
 	if info.Size() > MaxListBytes {
 		return nil, fmt.Errorf("%w: %s holds %d bytes, the limit is %d", ErrTooLarge, path, info.Size(), MaxListBytes)
 	}
@@ -96,7 +109,7 @@ func readStorage(path string) ([]byte, error) {
 
 // writeStorage writes data to path so a reader sees either the old file or the new one, never
 // a partial list: a temporary file in the same directory, flushed, then renamed over the target.
-// A failed write leaves the old file as it was.
+// A missing parent directory is created; a failed write leaves the old file as it was.
 func writeStorage(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -132,7 +145,8 @@ func writeStorage(path string, data []byte) error {
 }
 
 // SaveToCache puts domains in the cache for CacheTTL, PHP's saveToCache. Without a cache it does
-// nothing. An empty list or an empty entry is an error, where PHP stored the empty list.
+// nothing. An empty list or an empty entry is an error, where PHP stored the empty list; the
+// cached list then stays as it was.
 func (d *Domains) SaveToCache(ctx context.Context, domains []string) error {
 	if d.cache == nil {
 		return nil
@@ -141,7 +155,11 @@ func (d *Domains) SaveToCache(ctx context.Context, domains []string) error {
 	if err != nil {
 		return err
 	}
-	return d.cache.Put(ctx, d.cacheKey, data, d.cacheTTL)
+	if err := d.cache.Put(ctx, d.cacheKey, data, d.cacheTTL); err != nil {
+		return fmt.Errorf("disposable: writing the cache: %w", err)
+	}
+	d.cacheDistrusted.Store(false)
+	return nil
 }
 
 // FlushCache removes the cached list, PHP's flushCache. Without a cache it does nothing.
@@ -154,6 +172,11 @@ func (d *Domains) FlushCache(ctx context.Context) error {
 
 // Cache keeps the list between processes: the three operations PHP's DisposableDomains uses on
 // Laravel's cache repository. The value is the stored JSON array.
+//
+// The cache key is trusted: whoever can write it chooses the list, because a cached list is
+// used before the storage file. Give write access to the cache store only to the application
+// and to what runs its updates, and run one update at a time: the service of one process
+// serialises its own writes, not those of another process.
 type Cache interface {
 	// Get returns the cached value, or ok false when the key is missing. An error wrapping
 	// ErrInvalidList reports a value that is not JSON; any other error is the store failing.

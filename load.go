@@ -51,12 +51,13 @@ func (d *Domains) due() bool {
 
 // load reads the list the way PHP's bootstrap does: the cache, then the storage file, then the
 // bundled list. It always installs a list and returns the errors met on the way. The caller
-// holds d.mu. It never writes the cache.
+// holds d.mu. It never writes the cache, and it skips a cache this process could not write to,
+// so an older cached list never replaces the list just saved.
 func (d *Domains) load(ctx context.Context) error {
 	d.stale.Store(false)
 	d.loaded.Store(d.clock().UnixNano())
 	var errs []error
-	if d.cache != nil {
+	if d.cache != nil && !d.cacheDistrusted.Load() {
 		data, ok, err := d.cache.Get(ctx, d.cacheKey)
 		entries, perr := []string(nil), error(nil)
 		if err == nil {
@@ -95,7 +96,7 @@ func (d *Domains) load(ctx context.Context) error {
 		case err == nil:
 			// PHP threw a TypeError for a file that is not an array, and accepted an empty one.
 			errs = append(errs, fmt.Errorf("disposable: the storage file %s is not a valid list, the bundled list is used: %w", d.storagePath, perr))
-		case errors.Is(err, fs.ErrNotExist), errors.Is(err, errNotAFile):
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, errAbsent):
 			// No storage file: the bundled list, as PHP's is_file check.
 		default:
 			errs = append(errs, fmt.Errorf("disposable: the storage file %s could not be read, the bundled list is used: %w", d.storagePath, err))

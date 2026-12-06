@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -67,6 +68,9 @@ type Domains struct {
 	current atomic.Pointer[snapshot] // the list in use
 	loaded  atomic.Int64             // when the last load attempt started, in nanoseconds
 	stale   atomic.Bool              // a write or a flush: load again before the next check
+	// cacheDistrusted is set when the cache could not be written: the cache then holds an
+	// older list, and loads read the storage file until a write reaches it again.
+	cacheDistrusted atomic.Bool
 
 	mu sync.Mutex // serialises loads and commits, and guards the fields below
 
@@ -147,6 +151,9 @@ func WithStoragePath(path string) Option {
 // key cache.enabled. Nil, the default, means no cache.
 func WithCache(c Cache) Option {
 	return func(s *settings) error {
+		if isNil(c) {
+			c = nil
+		}
 		s.cache = c
 		return nil
 	}
@@ -208,7 +215,7 @@ func WithSources(sources ...string) Option {
 // DefaultFetcher.
 func WithFetcher(f Fetcher) Option {
 	return func(s *settings) error {
-		if f == nil {
+		if isNil(f) {
 			return errors.New("disposable: the fetcher is nil")
 		}
 		s.fetcher = f
@@ -220,7 +227,7 @@ func WithFetcher(f Fetcher) Option {
 // net.DefaultResolver.
 func WithMXResolver(r MXResolver) Option {
 	return func(s *settings) error {
-		if r == nil {
+		if isNil(r) {
 			return errors.New("disposable: the MX resolver is nil")
 		}
 		s.mxResolver = r
@@ -244,7 +251,7 @@ func WithMXTimeout(timeout time.Duration) Option {
 // The default logs it. WithBootstrap, SaveToStorage and Update return their errors instead.
 func WithErrorHandler(handle func(ctx context.Context, err error)) Option {
 	return func(s *settings) error {
-		if handle == nil {
+		if isNil(handle) {
 			return errors.New("disposable: the error handler is nil")
 		}
 		s.onError = handle
@@ -285,4 +292,18 @@ func (d *Domains) clock() time.Time {
 		return d.now()
 	}
 	return time.Now()
+}
+
+// isNil reports a nil interface and a nil function, pointer, map or slice held in one, so a
+// typed nil dependency is refused at construction instead of panicking when it is called.
+func isNil(value any) bool {
+	if value == nil {
+		return true
+	}
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	}
+	return false
 }

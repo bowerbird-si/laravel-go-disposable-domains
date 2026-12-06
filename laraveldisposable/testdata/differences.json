@@ -17,6 +17,22 @@
       ]
     }
   },
+  "cache-save-and-flush": {
+    "reason": "SaveToCache refuses an empty list with an error; PHP ignored it. The cached list stays in both.",
+    "result": {
+      "after_empty_save": [
+        "one.example",
+        "two.example"
+      ],
+      "after_initial_flush": null,
+      "after_save": [
+        "one.example",
+        "two.example"
+      ],
+      "after_second_flush": null,
+      "empty_save_error": true
+    }
+  },
   "cache-whitelist-bypassed-when-cached": {
     "reason": "The whitelist is applied to a list read from the cache too; PHP skipped it there.",
     "result": {
@@ -46,15 +62,17 @@
   "command-update-fetch-failure-preserves-storage": {
     "reason": "A null source cannot be configured: an empty source is rejected at construction, before the application starts.",
     "result": {
-      "active_domains": "\u003cBUNDLED\u003e",
-      "active_domains_count": 109388,
+      "active_domains": null,
+      "active_domains_count": null,
       "description": "Updates to the latest disposable email domains list",
       "exception_class": "rejected at construction",
       "exception_message": "laravel: the package *laraveldisposable.Package: laraveldisposable: disposable: a source is empty",
       "exit_code": null,
       "output_lines": [],
-      "storage_contents": null,
-      "storage_exists": false
+      "storage_contents": [
+        "keep.example"
+      ],
+      "storage_exists": true
     }
   },
   "command-update-invalid-fetcher-fails": {
@@ -70,7 +88,7 @@
       "exit_code": 1,
       "output_lines": [
         "Fetching from source...",
-        "disposable: source ignored.example: disposable: fetching the source failed: ignored.example: open ignored.example: no such file or directory"
+        "disposable: source 1: disposable: fetching the source failed: the local file does not exist"
       ],
       "storage_contents": [
         "keep.example"
@@ -106,7 +124,7 @@
       "exit_code": 1,
       "output_lines": [
         "Fetching from source...",
-        "disposable: source not-an-array: disposable: fetching the source failed: not-an-array: open not-an-array: no such file or directory"
+        "disposable: source 1: disposable: fetching the source failed: the local file does not exist"
       ],
       "storage_contents": null,
       "storage_exists": false
@@ -125,7 +143,7 @@
       "exit_code": 1,
       "output_lines": [
         "Fetching from source...",
-        "disposable: source \u003cCASES\u003e/sources/invalid.json: disposable: the list is not a JSON array of non-empty strings: invalid character 'o' in literal null (expecting 'u')"
+        "disposable: source 2: disposable: the list is not a JSON array of non-empty strings: invalid character 'o' in literal null (expecting 'u')"
       ],
       "storage_contents": [
         "keep.example"
@@ -205,7 +223,7 @@
     }
   },
   "fetcher-default-empty-array": {
-    "reason": "An empty list is refused with ErrEmptyList: PHP only checked that the JSON was not empty.",
+    "reason": "Both refuse an empty array, reported differently: PHP threw UnexpectedValueException, the port returns an error wrapping ErrEmptyList.",
     "result": {
       "domains": null,
       "error_class": "disposable.ErrEmptyList",
@@ -245,7 +263,7 @@
     "result": {
       "domains": null,
       "error_class": "disposable.ErrFetch",
-      "error_message": "disposable: fetching the source failed: \u003cCASES\u003e/sources/does_not_exist.json: open \u003cCASES\u003e/sources/does_not_exist.json: no such file or directory",
+      "error_message": "disposable: fetching the source failed: the local file does not exist",
       "ok": false
     }
   },

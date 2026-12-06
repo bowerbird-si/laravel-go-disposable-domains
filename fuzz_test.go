@@ -2,25 +2,15 @@ package disposable
 
 import (
 	"context"
+	"net"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// phpMatches is PHP's own answer for a lower-cased domain: in_array over the entries as
-// written, then a suffix at a label boundary when subdomains count.
-func phpMatches(entries []string, lower string, includeSubdomains bool) bool {
-	for _, entry := range entries {
-		if lower == entry || includeSubdomains && strings.HasSuffix(lower, "."+entry) {
-			return true
-		}
-	}
-	return false
-}
-
-// scanMatches is PHP's algorithm in the port's keys: every candidate key against every key of
-// every entry, exactly and at a label boundary. It walks the list; the implementation uses a set
-// and the parent labels.
+// scanMatches is PHP's algorithm over the port's keys: the domain's key against every entry's
+// key, exactly and at a label boundary. It walks the list; the implementation uses a set and
+// the parent labels.
 func scanMatches(entries []string, keys []string, includeSubdomains bool) bool {
 	for _, key := range keys {
 		for _, entry := range entries {
@@ -34,14 +24,15 @@ func scanMatches(entries []string, keys []string, includeSubdomains bool) bool {
 	return false
 }
 
-// For any list and any address, IsDisposable equals the scan over the keys, and it is never
-// weaker than PHP: whatever PHP's own algorithm reports is reported.
+// For any list and any address, IsDisposable equals the scan over the keys.
 func FuzzIsDisposable(f *testing.F) {
 	f.Add(`"a@b"@yopmail.com`, `["yopmail.com","mail.example","com",""]`, true)
 	f.Add("user@a.b.mail.example", `["mail.example","b.mail.example"]`, false)
 	f.Add("user@MAIL.example", `["mail.example","x..y","."]`, true)
 	f.Add("user@x", `["x","y","x","X","x."]`, true)
+	// A name IDNA rejects and an entry it accepts never match: separate identities.
 	f.Add("user@bad_.ünïcøde.example", `["ünïcøde.example"]`, true)
+	f.Add("user@İ.example", `["i.example","İ.example"]`, false)
 	f.Fuzz(func(t *testing.T, email, list string, includeSubdomains bool) {
 		entries, err := Parse([]byte(list))
 		if err != nil {
@@ -63,14 +54,45 @@ func FuzzIsDisposable(f *testing.F) {
 			return
 		}
 		got := d.IsDisposable(ctx, email)
-		if want := scanMatches(entries, candidateKeys(domain), includeSubdomains); got != want {
+		if want := len(email) <= MaxEmailBytes && scanMatches(entries, candidateKeys(domain), includeSubdomains); got != want {
 			t.Fatalf("IsDisposable(%q) over %q with subdomains %v = %v; the scan gives %v", email, entries, includeSubdomains, got, want)
-		}
-		if php := phpMatches(entries, strings.ToLower(domain), includeSubdomains); php && !got {
-			t.Fatalf("IsDisposable(%q) over %q with subdomains %v is %v; PHP answers true", email, entries, includeSubdomains, got)
 		}
 		if loaded := d.Domains(ctx); !slices.Equal(loaded, entries) {
 			t.Fatalf("Domains() = %q, want the stored entries %q", loaded, entries)
+		}
+	})
+}
+
+// FuzzMXHostKeys feeds whatever a resolver may return through the MX path: two host names of
+// any shape. A match is the scan over the keys of those hosts, each at a label boundary, and
+// nothing panics.
+func FuzzMXHostKeys(f *testing.F) {
+	f.Add("MAIL.YOPMAIL.COM..", "mx.clean.example", `["yopmail.com"]`)
+	f.Add(".", "", `["com"]`)
+	f.Add("ＭＡＩＬ.yopmail.com", "a_b.example", `["mail.yopmail.com","a_b.example"]`)
+	f.Add("yopmail.com.", "x", `["yopmail.com"]`) // A host equal to the email domain adds nothing.
+	f.Fuzz(func(t *testing.T, host1, host2, list string) {
+		entries, err := Parse([]byte(list))
+		if err != nil {
+			t.Skip()
+		}
+		resolver := MXResolverFunc(func(context.Context, string) ([]*net.MX, error) {
+			return []*net.MX{{Host: host1}, {Host: host2}}, nil
+		})
+		d, err := New(WithStoragePath(t.TempDir()+"/domains.json"), WithRefreshInterval(0), WithMXResolver(resolver))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.commit(context.Background(), entries, []byte(list)); err != nil {
+			t.Fatal(err)
+		}
+		got := d.IsDisposable(context.Background(), "x@front.example", CheckMX())
+		want := slices.ContainsFunc([]string{host1, host2}, func(host string) bool {
+			host = strings.TrimRight(host, ".")
+			return host != "front.example" && len(host) <= MaxEmailBytes && scanMatches(entries, candidateKeys(host), true)
+		})
+		if got != want {
+			t.Fatalf("IsDisposable with MX hosts %q and %q over %q = %v; the scan gives %v", host1, host2, entries, got, want)
 		}
 	})
 }

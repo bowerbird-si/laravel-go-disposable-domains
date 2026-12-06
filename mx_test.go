@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,7 +18,8 @@ func mxRecording(records map[string][]*net.MX) (disposable.MXResolverFunc, *atom
 	var calls atomic.Int32
 	resolver := disposable.MXResolverFunc(func(_ context.Context, name string) ([]*net.MX, error) {
 		calls.Add(1)
-		return records[name], nil
+		// The service asks for the absolute name, with its root dot.
+		return records[strings.TrimSuffix(name, ".")], nil
 	})
 	return resolver, &calls
 }
@@ -113,7 +115,7 @@ func TestCheckMXResolverSeesASCIIName(t *testing.T) {
 	for _, email := range []string{"U@Front.Example", "u@front.example。", "u@BÜCHER.Example"} {
 		d.IsDisposable(context.Background(), email, disposable.CheckMX())
 	}
-	if want := []string{"front.example", "front.example", "xn--bcher-kva.example"}; !slices.Equal(seen, want) {
+	if want := []string{"front.example.", "front.example.", "xn--bcher-kva.example."}; !slices.Equal(seen, want) {
 		t.Fatalf("the resolver saw %q, want %q", seen, want)
 	}
 }

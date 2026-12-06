@@ -27,13 +27,20 @@ func CheckMX() CheckOption {
 //
 // A subdomain of a listed domain counts when IncludeSubdomains is on. With CheckMX, the MX
 // hosts of the domain count too, each at a label boundary, unless a host is the domain itself.
-// A listed domain is reported without an MX lookup.
+// A listed domain is reported without an MX lookup. The lookup gets the absolute name (with
+// its root dot) and a context that ends after WithMXTimeout; a resolver that ignores its
+// context is not stopped.
+//
+// A string over MaxEmailBytes is not an address: the answer is false without reading it.
 func (d *Domains) IsDisposable(ctx context.Context, email string, opts ...CheckOption) bool {
 	var check checkSettings
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&check)
 		}
+	}
+	if len(email) > MaxEmailBytes {
+		return false
 	}
 	domain, ok := emailDomain(email)
 	if !ok {
@@ -61,7 +68,7 @@ func (d *Domains) matchesMX(ctx context.Context, list *snapshot, keys []string, 
 	if !ok {
 		return false // Only a real domain name is looked up.
 	}
-	for _, host := range d.mxHostKeys(ctx, ascii) {
+	for _, host := range d.mxHostKeys(ctx, ascii+".") {
 		// PHP drops a host equal to the email domain from the candidates, so it gets the
 		// email domain's own rules and no boundary match.
 		if slices.Contains(keys, host) {

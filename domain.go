@@ -1,7 +1,6 @@
 package disposable
 
 import (
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -11,6 +10,15 @@ import (
 // profile maps and validates domain names the way Laravel for Go's email rule does, so a domain
 // that rule accepts always normalises here.
 var profile = idna.New(idna.MapForLookup(), idna.StrictDomainName(true), idna.ValidateLabels(true), idna.VerifyDNSLength(true), idna.BidiRule())
+
+// MaxEmailBytes bounds the email strings the checks read: a longer string is not an address,
+// and the checks answer false without looking at it. The Laravel rule rejects a longer value
+// as an invalid address before running the email rule.
+const MaxEmailBytes = 4096
+
+// MaxEntryBytes bounds the entries that take part in matching. A domain name is at most 253
+// bytes, so a longer entry can never be matched; it stays in the list as stored.
+const MaxEntryBytes = 253
 
 // normalizeDomain returns the ASCII form of a domain name: lower-case, internationalised names
 // in punycode, and without one trailing root dot. ok is false for text that is not a domain
@@ -50,54 +58,35 @@ func isRootDot(r rune) bool {
 	return r == '.' || r == '。' || r == '．' || r == '｡'
 }
 
-// fallbackKey is what remains of PHP's comparison when IDNA rejects the text: the lower-cased
-// text without a trailing ASCII root dot, compared with each entry as it is written.
+// fallbackKey is the key of a name IDNA rejects: its lower-case text without a trailing ASCII
+// root dot, which is what PHP compared every domain as.
 func fallbackKey(domain string) string {
 	return strings.ToLower(strings.TrimSuffix(domain, "."))
 }
 
-// matchKey is the form a domain is compared in: its normalised form or, when IDNA rejects the
-// text, the fallback key.
-func matchKey(domain string) string {
-	if ascii, ok := normalizeDomain(domain); ok {
-		return ascii
-	}
-	return fallbackKey(domain)
-}
-
-// candidateKeys returns every key a domain from an email or an MX record is matched by: its own
-// normalised form, and the normalised form of its lower-cased text, which is what PHP compared.
+// candidateKeys returns the key a domain is matched by: its ASCII form when IDNA accepts it,
+// and nothing else, so two different domain names never share a key. A name IDNA rejects keeps
+// the fallback key, apart from the valid names. A name with two root dots has none.
 func candidateKeys(domain string) []string {
-	var keys []string
-	add := func(text string) {
-		if key := matchKey(text); key != "" {
-			keys = append(keys, key)
-		}
+	name, ok := trimRootDot(domain)
+	if !ok {
+		return nil
 	}
-	add(domain)
-	if lower := strings.ToLower(domain); lower != domain {
-		add(lower)
+	if ascii, ok := normalizeDomain(name); ok {
+		return []string{ascii}
 	}
-	return keys
+	if key := fallbackKey(name); key != "" {
+		return []string{key}
+	}
+	return nil
 }
 
-// entryKeys returns every key a list entry or a whitelist entry matches by: its normalised form,
-// the normalised form of its lower-case text, and its fallback key. The last two are what PHP's
-// Str::lower comparison matched, so an entry matches every domain PHP matched it with.
+// entryKeys returns the key a list entry or a whitelist entry is matched by, the same way.
 func entryKeys(entry string) []string {
-	var keys []string
-	add := func(key string) {
-		if key == "" || slices.Contains(keys, key) {
-			return
-		}
-		keys = append(keys, key)
+	if len(entry) > MaxEntryBytes {
+		return nil
 	}
-	add(matchKey(entry))
-	if lower := strings.ToLower(entry); lower != entry {
-		add(matchKey(lower))
-	}
-	add(fallbackKey(entry))
-	return keys
+	return candidateKeys(entry)
 }
 
 // emailDomain returns the domain of an email address: the text after the last "@". PHP took the

@@ -295,3 +295,48 @@ func TestCacheBridge(t *testing.T) {
 		t.Fatalf("the cache holds the list although it is disabled (%v, %v)", ok, err)
 	}
 }
+
+// No error the command prints repeats a source: a URL can carry a token in its query.
+func TestUpdateCommandPrintsNoSourceSecrets(t *testing.T) {
+	server := listServer(t, `{"not":"a list"}`)
+	app, _ := newApp(t, map[string]string{
+		"DISPOSABLE_SOURCES":       server.URL + "/list.json?token=T0KEN-query",
+		"DISPOSABLE_CACHE_ENABLED": "false",
+	})
+	output, code := runCommand(t, app, "disposable:update")
+	if code != 1 {
+		t.Fatalf("disposable:update exited %d, want 1: %s", code, output)
+	}
+	for _, leak := range []string{"T0KEN-query", server.URL} {
+		if strings.Contains(output, leak) {
+			t.Errorf("the output repeats %q: %s", leak, output)
+		}
+	}
+	if !strings.Contains(output, "source 1: ") {
+		t.Errorf("the output does not name the failing source by its position: %s", output)
+	}
+}
+
+// Over a shared cache two updates cannot run at once: a second one finds the lock.
+func TestUpdateCommandLocksSharedUpdates(t *testing.T) {
+	server := listServer(t, `["fresh.example"]`)
+	app, _ := newApp(t, map[string]string{"DISPOSABLE_SOURCES": server.URL})
+	ctx := scoped(app)
+	// Hold the lock the command takes, as a running update would.
+	lock := cache.Lock("disposable-domains:update", time.Minute)
+	if ok, err := lock.Acquire(ctx); err != nil || !ok {
+		t.Fatalf("acquiring the lock: %v", err)
+	}
+	defer lock.Release(ctx)
+	output, code := runCommand(t, app, "disposable:update")
+	if code != 1 || !strings.Contains(output, "Another disposable:update is already running.") {
+		t.Fatalf("disposable:update exited %d: %s", code, output)
+	}
+	if laraveldisposable.From(ctx).IsDisposable(ctx, "x@fresh.example") {
+		t.Fatal("a blocked update changed the list")
+	}
+	lock.Release(ctx)
+	if output, code := runCommand(t, app, "disposable:update"); code != 0 {
+		t.Fatalf("disposable:update exited %d once the lock was free: %s", code, output)
+	}
+}

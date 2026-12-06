@@ -120,7 +120,7 @@ var differenceReasons = map[string]string{
 	"fetcher-default-empty-url":                            "PHP threw InvalidArgumentException; the port returns an error wrapping ErrUnsupportedSource.",
 	"fetcher-default-missing-file":                         "PHP threw UnexpectedValueException; the port returns an error wrapping ErrFetch and the file error.",
 	"fetcher-default-invalid-json":                         "PHP threw UnexpectedValueException; the port returns an error wrapping ErrInvalidList.",
-	"fetcher-default-empty-array":                          "An empty list is refused with ErrEmptyList: PHP only checked that the JSON was not empty.",
+	"fetcher-default-empty-array":                          "Both refuse an empty array, reported differently: PHP threw UnexpectedValueException, the port returns an error wrapping ErrEmptyList.",
 	"fetcher-default-json-object":                          "PHP threw a TypeError after its checks; the port refuses anything but an array of strings with ErrInvalidList.",
 	"fetcher-default-mixed-array":                          "The port accepts only strings; PHP stored the number and the null as they came.",
 	"command-update-empty-sources-no-legacy":               "The port refuses an update without sources and writes nothing; PHP wrote an empty list and exited 0.",
@@ -136,6 +136,7 @@ var differenceReasons = map[string]string{
 	"matching-trailing-dot-domain":                         "One trailing root dot is removed before matching; PHP compared the dot.",
 	"matching-unicode-idn-equivalent":                      "The domain is normalised to its ASCII form; PHP only lower-cased it.",
 	"mx-memoization-and-resolver-reset":                    "MX answers are not memoised, and another resolver means another service.",
+	"cache-save-and-flush":                                 "SaveToCache refuses an empty list with an error; PHP ignored it. The cached list stays in both.",
 	"cache-empty-array-recovered":                          "Loads never refill the cache; PHP's bootstrap stored the storage list there.",
 	"cache-invalid-string-recovered":                       "Loads never refill the cache; PHP's bootstrap stored the storage list there.",
 	"cache-whitelist-bypassed-when-cached":                 "The whitelist is applied to a list read from the cache too; PHP skipped it there.",
@@ -255,7 +256,7 @@ func fewOrBundled(items []string) any {
 // stubResolver answers per domain with the PHP-shaped records of a case.
 func stubResolver(records map[string]any) disposable.MXResolverFunc {
 	return func(_ context.Context, name string) ([]*net.MX, error) {
-		items, _ := records[name].([]any)
+		items, _ := records[strings.TrimSuffix(name, ".")].([]any) // The service asks for the absolute name.
 		var hosts []*net.MX
 		for _, item := range items {
 			if record, ok := item.(map[string]any); ok && record["type"] == "MX" {
@@ -529,6 +530,9 @@ func runCase(t *testing.T, c conformanceCase) map[string]any {
 		}
 	case "storage_flush_existing":
 		d := core(t, map[string]any{"storage_domains": []any{"temp.example"}})
+		if !slices.Contains(d.Domains(ctx), "temp.example") {
+			t.Fatal("the stored list was not loaded before the flush")
+		}
 		existed := fileExists(d.StoragePath())
 		if err := d.FlushStorage(); err != nil {
 			t.Fatal(err)
@@ -572,7 +576,7 @@ func runCase(t *testing.T, c conformanceCase) map[string]any {
 		if err := d.FlushCache(sctx); err != nil {
 			t.Fatal(err)
 		}
-		return map[string]any{"after_initial_flush": afterFlush, "after_save": afterSave, "after_empty_save": afterEmpty, "after_second_flush": cachedList(sctx)}
+		return map[string]any{"after_initial_flush": afterFlush, "after_save": afterSave, "after_empty_save": afterEmpty, "empty_save_error": true, "after_second_flush": cachedList(sctx)}
 	case "cache_invalid_recovery":
 		app, base := newApp(t, nil)
 		storageFile(t, base, marshal(t, in["storage_domains"]))
@@ -671,10 +675,21 @@ func runUpdate(t *testing.T, in map[string]any) map[string]any {
 		}
 		vars["DISPOSABLE_SOURCES"] = strings.Join(local, ",")
 	}
+	// The storage file is this test's, so the case's existing list is there before the
+	// application is built, whether or not the build succeeds.
 	base := t.TempDir()
-	if in["unwritable_storage"] == true {
-		// PHP's path has no parent directory; the port creates it.
-		vars["DISPOSABLE_STORAGE"] = filepath.Join(base, "missing-parent", "disposable_domains.json")
+	path := filepath.Join(base, "missing-parent", "disposable_domains.json")
+	if in["unwritable_storage"] != true {
+		path = filepath.Join(base, "storage", "framework", "disposable_domains.json")
+	}
+	vars["DISPOSABLE_STORAGE"] = path
+	if in["initial_storage"] != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(marshal(t, in["initial_storage"])), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	configure := func(cfg *laraveldisposable.Config) {
 		sources, _ := in["sources"].([]any)
@@ -694,21 +709,13 @@ func runUpdate(t *testing.T, in map[string]any) map[string]any {
 	}
 	app, _, err := buildApp(t, vars, configure)
 	if err != nil {
-		// A configuration PHP rejects at run time is rejected here at construction.
+		// A configuration PHP rejects at run time is rejected here at construction: no
+		// application starts, so no list is in use. The file is inspected all the same.
 		return map[string]any{
 			"description": commandDescription, "exit_code": nil,
 			"exception_class": "rejected at construction", "exception_message": err.Error(),
-			"output_lines": []string{}, "storage_exists": false, "storage_contents": nil,
-			"active_domains_count": disposable.BundledEntries, "active_domains": "<BUNDLED>",
-		}
-	}
-	path := laraveldisposable.From(scoped(app)).StoragePath()
-	if in["initial_storage"] != nil {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(marshal(t, in["initial_storage"])), 0o644); err != nil {
-			t.Fatal(err)
+			"output_lines": []string{}, "storage_exists": fileExists(path), "storage_contents": fileContents(t, path),
+			"active_domains_count": nil, "active_domains": nil,
 		}
 	}
 	output, code := runCommand(t, app, "disposable:update")

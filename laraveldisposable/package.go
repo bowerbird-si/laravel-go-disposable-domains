@@ -7,8 +7,8 @@
 package laraveldisposable
 
 import (
+	"cmp"
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -118,7 +118,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		return fmt.Errorf("laraveldisposable: %w", err)
 	}
 	app.Services(domains)
-	app.Commands(&updateCommand{domains: domains})
+	app.Commands(&updateCommand{domains: domains, shared: cfg.Cache})
 	return nil
 }
 
@@ -169,10 +169,14 @@ func From(ctx context.Context) *disposable.Domains {
 	return laravel.ServicesOf[*disposable.Domains](ctx)
 }
 
-// cacheBridge adapts a Laravel cache store to disposable.Cache. The store resolves lazily on
-// each call, because Register has no context to resolve it with.
+// cacheBridge adapts a Laravel cache to disposable.Cache. It reads and writes raw bytes through
+// the store, under the application's cache prefix, so the size limit applies to the bytes before
+// anything decodes them. The cache resolves lazily on each call, because Register has no
+// context to resolve it with; a test hands in a cache of its own.
 type cacheBridge struct {
-	store string
+	store  string // "" or "default" is the application's own cache
+	fixed  *cache.Cache
+	prefix string // the prefix of fixed
 }
 
 // cacheTimeout bounds one cache call, so a slow store cannot hold a request.
@@ -184,64 +188,63 @@ func cacheContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(db.ReadFromWriter(db.Outside(ctx)), cacheTimeout)
 }
 
-// client returns the application's cache, or the named store. An unknown or unavailable store
-// is returned as an error instead of the panic the cache raises.
-func (b cacheBridge) client(ctx context.Context) (c *cache.Cache, err error) {
+// client returns the cache and the prefix it stores its keys under. An unknown or unavailable
+// store is returned as an error instead of the panic the cache raises.
+func (b cacheBridge) client(ctx context.Context) (c *cache.Cache, prefix string, err error) {
 	defer func() {
 		if failed := recover(); failed != nil {
-			store := b.store
-			if store == "" {
-				store = "default"
-			}
+			store := cmp.Or(b.store, "default")
 			err = fmt.Errorf("laraveldisposable: cannot resolve the cache store %q: %v", store, failed)
 		}
 	}()
-	if b.store != "" && b.store != "default" {
-		return cache.Use(b.store).Resolve(ctx), nil
+	if b.fixed != nil {
+		return b.fixed, b.prefix, nil
 	}
-	return cache.From(ctx), nil
+	if b.store != "" && b.store != "default" {
+		return cache.Use(b.store).Resolve(ctx), config.From(ctx).Cache.Prefix, nil
+	}
+	return cache.From(ctx), config.From(ctx).Cache.Prefix, nil
 }
 
-// Get returns the cached list. A value that is not valid JSON is reported as ErrInvalidList,
-// so the service flushes it as PHP did, rather than as a store failure.
+// Get returns the cached list as the bytes in the store. A value over MaxListBytes is reported
+// with ErrInvalidList, so the service flushes it instead of decoding it.
 func (b cacheBridge) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	ctx, cancel := cacheContext(ctx)
 	defer cancel()
-	c, err := b.client(ctx)
+	c, prefix, err := b.client(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	value, ok, err := c.Get[jsontext.Value](ctx, key)
-	if err != nil {
-		var syntax *jsontext.SyntacticError
-		if errors.As(err, &syntax) {
-			return nil, ok, fmt.Errorf("%w: %w", disposable.ErrInvalidList, err)
-		}
+	raw, err := c.Store().Get(ctx, prefix+key)
+	if err != nil || raw == nil {
 		return nil, false, err
 	}
-	return value, ok, nil
+	if len(raw) > disposable.MaxListBytes {
+		return nil, true, fmt.Errorf("%w: the cached list is over %d bytes", disposable.ErrInvalidList, disposable.MaxListBytes)
+	}
+	return raw, true, nil
 }
 
-// Put stores the list for ttl.
+// Put stores the list for ttl, as the bytes the service checked.
 func (b cacheBridge) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	ctx, cancel := cacheContext(ctx)
 	defer cancel()
-	c, err := b.client(ctx)
+	c, prefix, err := b.client(ctx)
 	if err != nil {
 		return err
 	}
-	return c.Put(ctx, key, jsontext.Value(value), ttl)
+	return c.Store().Put(ctx, prefix+key, value, ttl)
 }
 
 // Forget removes the list.
 func (b cacheBridge) Forget(ctx context.Context, key string) error {
 	ctx, cancel := cacheContext(ctx)
 	defer cancel()
-	c, err := b.client(ctx)
+	c, prefix, err := b.client(ctx)
 	if err != nil {
 		return err
 	}
-	return c.Forget(ctx, key)
+	return c.Store().Forget(ctx, prefix+key)
 }
 
 // reportLoadError passes a load error to the application. Outside an application, where

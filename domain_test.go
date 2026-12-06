@@ -1,8 +1,13 @@
 package disposable
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/idna"
 )
 
 func TestEmailDomain(t *testing.T) {
@@ -79,25 +84,71 @@ func TestNormalizeDomain(t *testing.T) {
 	}
 }
 
-func TestMatchKey(t *testing.T) {
-	tests := []struct {
-		domain string
-		want   string
-	}{
+func TestCandidateKeys(t *testing.T) {
+	one := func(domain string) string {
+		t.Helper()
+		keys := candidateKeys(domain)
+		if len(keys) != 1 {
+			t.Fatalf("candidateKeys(%q) = %q, want one key", domain, keys)
+		}
+		return keys[0]
+	}
+	for _, tt := range []struct{ domain, want string }{
 		{domain: "Example.COM", want: "example.com"},
 		{domain: "example.com.", want: "example.com"},
-		// IDNA rejects these; PHP's Str::lower is what remains, so odd entries still match.
-		{domain: "Foo_Bar.Example", want: "foo_bar.example"},
-		{domain: "example.com..", want: "example.com."},
 		{domain: "YOPMAIL。COM", want: "yopmail.com"},
-		{domain: ".", want: ""},
-		{domain: "", want: ""},
-	}
-	for _, tt := range tests {
-		if got := matchKey(tt.domain); got != tt.want {
-			t.Errorf("matchKey(%q) = %q; want %q", tt.domain, got, tt.want)
+		// IDNA rejects these; their key is the lower-case text, PHP's Str::lower.
+		{domain: "Foo_Bar.Example", want: "foo_bar.example"},
+		{domain: "a_b.example", want: "a_b.example"},
+	} {
+		if got := one(tt.domain); got != tt.want {
+			t.Errorf("candidateKeys(%q) = %q; want %q", tt.domain, got, tt.want)
 		}
 	}
+	for _, empty := range []string{".", "", "..", "example.com.."} {
+		if keys := candidateKeys(empty); len(keys) != 0 {
+			t.Errorf("candidateKeys(%q) = %q, want none", empty, keys)
+		}
+	}
+}
+
+// Two different domain names never share a key. IDNA merges spellings of one name only, and a
+// name it rejects keeps a key apart from every valid name, so a listed or whitelisted domain
+// cannot reach another one.
+func TestKeysKeepIdentitiesApart(t *testing.T) {
+	// "İ" (U+0130) lower-cases to "i" with strings.ToLower, and IDNA gives it a label of its own.
+	if a, b := candidateKeys("İ.example"), candidateKeys("i.example"); a[0] == b[0] {
+		t.Fatalf("İ.example and i.example share the key %q", a[0])
+	}
+	for email, want := range map[string]bool{
+		"x@İ.example": true, "x@i.example": false, // listing one does not list the other
+	} {
+		if got := listedBy([]string{"İ.example"}, strings.TrimPrefix(email, "x@")); got != want {
+			t.Errorf("a list holding İ.example answers %v for %s, want %v", got, email, want)
+		}
+	}
+	d := newDomain(t, []string{"İ.example", "i.example"}, "i.example")
+	if !d.IsDisposable(context.Background(), "x@İ.example") || d.IsDisposable(context.Background(), "x@i.example") {
+		t.Error("whitelisting i.example must remove i.example and nothing else")
+	}
+	d = newDomain(t, []string{"İ.example"}, "İ.example")
+	if d.IsDisposable(context.Background(), "x@İ.example") {
+		t.Error("whitelisting a domain in its own spelling did not remove it")
+	}
+}
+
+// newDomain builds a service over a stored list and a whitelist.
+func newDomain(t *testing.T, entries []string, whitelist ...string) *Domains {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "disposable_domains.json")
+	if err := os.WriteFile(path, []byte(`["`+strings.Join(entries, `","`)+`"]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(WithStoragePath(path), WithRefreshInterval(0), WithWhitelist(whitelist...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 // listedBy reports whether one of the keys a domain is matched by is in a list of entries.
@@ -106,13 +157,17 @@ func listedBy(entries []string, domain string) bool {
 }
 
 // emailDomain, candidateKeys and entryKeys take whatever an application receives. Fuzz them so
-// no input panics, every key is free of upper-case ASCII letters, and a list holding the domain,
-// as written or as PHP lower-cased it, always matches it.
+// no input panics, every key is free of upper-case ASCII letters, a valid name gets the ASCII
+// form the standard UTS #46 lookup profile gives it, and a list holding the domain, as written
+// or as PHP lower-cased it, always matches it.
 func FuzzEmailDomain(f *testing.F) {
-	for _, seed := range []string{`"a@b"@yopmail.com`, "user@ＹＯＰＭＡＩＬ.com", "user@yopmail。com", "user@скала-уфмс.рф", "example@gmail.com", "", "@", "a@", "@@", "a@b@c", "x@0", "x@example.com..", "x@[1.2.3.4]", "x@ï", "x@İ", "x@ﾝ", "x@\x00"} {
+	for _, seed := range []string{`"a@b"@yopmail.com`, "user@ＹＯＰＭＡＩＬ.com", "user@yopmail。com", "user@скала-уфмс.рф", "example@gmail.com", "", "@", "a@", "@@", "a@b@c", "x@0", "x@example.com..", "x@[1.2.3.4]", "x@ï", "x@İ", "x@ﾝ", "x@i̇", "x@ß", "x@ﬁ", "x@\x00"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, email string) {
+		if len(email) > MaxEmailBytes {
+			t.Skip() // The checks answer false without reading it.
+		}
 		domain, ok := emailDomain(email)
 		if !ok {
 			if domain != "" {
@@ -128,8 +183,23 @@ func FuzzEmailDomain(f *testing.F) {
 				}
 			}
 		}
-		if len(keys) > 0 && (!listedBy([]string{strings.ToLower(domain)}, domain) || !listedBy([]string{domain}, domain)) {
+		// An independent profile: where both accept the name, they must spell it the same.
+		if ascii, ok := normalizeDomain(domain); ok {
+			name, _ := trimRootDot(domain)
+			if reference, err := idna.Lookup.ToASCII(name); err == nil && reference != ascii {
+				t.Fatalf("normalizeDomain(%q) = %q; UTS #46 lookup gives %q", domain, ascii, reference)
+			}
+		}
+		// A list holding the domain as written, or in its ASCII form, always matches it, as long
+		// as it is short enough to be an entry.
+		if len(keys) > 0 && len(keys[0]) <= MaxEntryBytes && (!listedBy([]string{domain}, domain) || !listedBy([]string{keys[0]}, domain)) {
 			t.Fatalf("the domain %q of %q does not match a list holding that very domain", domain, email)
+		}
+		// A list holding its lower-case text matches the domain only when both spell one name.
+		if ascii, valid := normalizeDomain(domain); valid && len(ascii) <= MaxEntryBytes {
+			if lower := strings.ToLower(domain); candidateKeys(lower)[0] == ascii && !listedBy([]string{lower}, domain) {
+				t.Fatalf("the lower-case spelling of %q does not match a list holding it", domain)
+			}
 		}
 	})
 }

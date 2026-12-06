@@ -27,13 +27,17 @@ You need git, Python 3.11 or newer and Go 1.27 or newer.
 
 This package follows propaganistas/laravel-disposable-email, and PHP is the oracle:
 
-1. Add a case to `conformance/cases/` that shows PHP's behaviour.
-2. Regenerate the fixtures with `scripts/kit parity regenerate` (it needs Docker for the pinned PHP image)
-   and commit them. CI regenerates them again to check the result. If you can't run Docker, open the pull
-   request with the case and ask a maintainer to help.
-3. Make the Go change and its tests; mark the ability in `parity.toml`.
+1. Ask the fixture owner for a case that shows PHP's behaviour: open an issue or a pull request in the
+   Rust port, [`bowerbird-si/laravel-rust-disposable-domains`](https://github.com/bowerbird-si/laravel-rust-disposable-domains).
+   It runs the PHP package in a pinned image and publishes the fixtures; this repository copies them.
+2. Run `scripts/kit parity sync` to copy the fixtures at the owner's new commit; it also updates
+   `parity.toml`. CI checks that the copy equals the owner's files.
+3. Make the Go change and its tests; mark the ability in `parity.toml`. `TestConformance` in
+   `laraveldisposable/conformance_test.go` runs every case. A case this port answers on purpose
+   differently goes into `laraveldisposable/testdata/differences.json` with its reason; running the
+   test with `CONFORMANCE_RECORD=1` rewrites that file.
 
-Never edit generated fixtures by hand. See [conformance/README.md](conformance/README.md).
+Never edit the copied fixtures by hand.
 
 ## Commits and pull requests
 

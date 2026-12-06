@@ -80,8 +80,9 @@ These differences are deliberate. Each one is tested.
   `WithMXResolver`, or the matching `Config` fields and `DISPOSABLE_*` variables.
 - **MX answers are not memoised.** A Go service lives for the whole process, so PHP's per-object memo would
   grow with every submitted domain and keep stale answers.
-- **The cached list expires.** The Laravel for Go cache has no entry without an expiry, so a saved list lives
-  30 days (`disposable.DefaultCacheTTL`) instead of until the next update.
+- **The cached list expires, and an empty list is not cached.** The Laravel for Go cache has no entry without
+  an expiry, so a saved list lives 30 days (`disposable.DefaultCacheTTL`) instead of until the next update.
+  `SaveToCache` refuses an empty list with an error; PHP ignored it. The cached list stays.
 - **No string rule and no rule parameters.** Laravel for Go has no string rule names to extend or give
   parameters to. `Indisposable{}.InspectMXRecords()` replaces `indisposable:mx` and
   `(new Indisposable)->inspectMxRecords()`.
@@ -97,17 +98,18 @@ These differences are deliberate. Each one is tested.
   with full-width letters and the ideographic full stop mapped and one trailing root dot removed, by the same
   IDNA profile as the framework's email rule. PHP took the text after the first `@` and only lower-cased it,
   so `"a@b"@yopmail.com`, `user@ＹＯＰＭＡＩＬ.com`, `user@yopmail。com` and the Unicode spelling of a listed
-  punycode domain all passed both PHP rule forms. When IDNA rejects a domain, the port compares its
-  lower-case text, as PHP did.
+  punycode domain all passed both PHP rule forms. When IDNA rejects a domain or an entry, the port compares
+  lower-case text, as PHP did. A valid name has one identity, its ASCII form.
 - **`"0"` is an ordinary domain, and comparison is string equality.** PHP returned false for `"0"`, and its
   loose `in_array` matched `x@1e3` with a listed `1000`.
 - **List and whitelist entries match case-insensitively and in any spelling.** PHP compared entries as
   written.
-- **MX inspection is bounded.** A lookup takes at most 5 seconds (`DISPOSABLE_MX_TIMEOUT`), at most 64 run at
-  a time per service, and a listed domain is decided without a lookup. A lookup that fails, times out or
-  cannot start gives no MX verdict; the domain is still checked by its own name. As in PHP, an MX host equal
-  to the email domain counts only when subdomain matching is on, and MX hosts are checked even when the email
-  domain is whitelisted.
+- **MX inspection is bounded.** A lookup gets a context that ends after 5 seconds
+  (`DISPOSABLE_MX_TIMEOUT`), at most 64 run at a time per service, and a listed domain is decided without
+  a lookup. A lookup that fails, times out or cannot start gives no MX verdict; the domain is still checked
+  by its own name. The deadline is the resolver's: a custom resolver that ignores its context is not
+  stopped. As in PHP, an MX host equal to the email domain counts only when subdomain matching is on, and MX
+  hosts are checked even when the email domain is whitelisted.
 
 **Storage, cache and updates**
 
@@ -117,13 +119,19 @@ These differences are deliberate. Each one is tested.
 - **`disposable:update` refuses a bad list and writes nothing.** No sources, an empty result, a non-string or
   empty entry, or a list over 8 MiB (`disposable.MaxListBytes`) is an error. PHP wrote `[]` and exited 0 for
   an empty `sources` list, and stored `[null,"x.example"]` as it came.
-- **Sources are http and https URLs and regular local files.** Each is fetched with a 30-second timeout and
-  an 8 MiB cap (`disposable.DefaultFetcher`). PHP accepted any PHP stream wrapper.
-- **The storage write is atomic** (temporary file, fsync, rename). After `SaveToStorage` and `Update` the
-  saved list is in use at once; PHP waited for `bootstrap()`. `FlushStorage` makes the next check reload.
+- **Sources are http and https URLs and regular local files** (`disposable.DefaultFetcher`). An HTTP request
+  has a 30-second timeout and every source an 8 MiB cap; a local file is opened without blocking and must
+  be a regular file. PHP accepted any PHP stream wrapper. An error names a failing source by its position
+  and never repeats its URL.
+- **The storage write is atomic** (temporary file, fsync, rename), and a missing parent directory is
+  created. After `SaveToStorage` and `Update` the saved list is in use at once; PHP waited for
+  `bootstrap()`. `FlushStorage` makes the next check reload.
 - **Loads never refill the cache.** Only `SaveToStorage`, `Update` and `SaveToCache` write it, so a process
   reading an old storage file cannot replace a newer list for every process; PHP's `bootstrap()` refilled it.
-  The whitelist applies to a list from the cache too, which PHP skipped. A cached value that is not a valid
-  list is removed, as in PHP.
+  When the cache refuses a new list, the process that saved it keeps the list and reads the storage file
+  until a write reaches the cache again. The whitelist applies to a list from the cache too, which PHP
+  skipped. A cached value that is not a valid list is removed, as in PHP.
+- **Long input is not read.** An address over `disposable.MaxEmailBytes` (4096 bytes) fails the rule as an
+  invalid address, and an entry over `disposable.MaxEntryBytes` (253 bytes) takes no part in matching.
 - **The list is held in memory.** It reloads at most once a minute (`DISPOSABLE_REFRESH_INTERVAL`), after a
   write, or on `Bootstrap`.
