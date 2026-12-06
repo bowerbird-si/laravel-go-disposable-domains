@@ -26,7 +26,7 @@ import (
 
 // buildApp builds an application with the package, the given environment variables and a base
 // path in a temporary directory. It returns the application and the base path.
-func buildApp(t *testing.T, vars map[string]string, configure ...func(cfg *laraveldisposable.Config)) (*laravel.App, string, error) {
+func buildApp(t testing.TB, vars map[string]string, configure ...func(cfg *laraveldisposable.Config)) (*laravel.App, string, error) {
 	t.Helper()
 	base := t.TempDir()
 	cfg := laraveltest.Config()
@@ -43,7 +43,7 @@ func buildApp(t *testing.T, vars map[string]string, configure ...func(cfg *larav
 }
 
 // newApp is buildApp for a test that expects the application to start.
-func newApp(t *testing.T, vars map[string]string, configure ...func(cfg *laraveldisposable.Config)) (*laravel.App, string) {
+func newApp(t testing.TB, vars map[string]string, configure ...func(cfg *laraveldisposable.Config)) (*laravel.App, string) {
 	t.Helper()
 	app, base, err := buildApp(t, vars, configure...)
 	if err != nil {
@@ -139,7 +139,8 @@ func TestUpdateCommandFailures(t *testing.T) {
 		{name: "not a list", vars: map[string]string{"DISPOSABLE_SOURCES": "server"}, body: `{"error":"nope"}`, contains: "not a JSON array of non-empty strings", kept: true},
 		{name: "empty list", vars: map[string]string{"DISPOSABLE_SOURCES": "server"}, body: `[]`, contains: "the list is empty", kept: true},
 		{name: "null entry", vars: map[string]string{"DISPOSABLE_SOURCES": "server"}, body: `[null,"x.example"]`, contains: "entry 0", kept: true},
-		{name: "cache that cannot be resolved", vars: map[string]string{"DISPOSABLE_SOURCES": "server", "DISPOSABLE_CACHE_STORE": "no-such-store"}, body: `["new.example"]`, contains: "cache was not updated"},
+		// The lock is taken on the store the list is published to, so an unknown store stops the update before it fetches.
+		{name: "cache that cannot be resolved", vars: map[string]string{"DISPOSABLE_SOURCES": "server", "DISPOSABLE_CACHE_STORE": "no-such-store"}, body: `["new.example"]`, contains: "Could not lock the update", kept: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

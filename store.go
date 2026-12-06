@@ -77,18 +77,16 @@ func (d *Domains) FlushStorage() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	info, err := os.Stat(d.storagePath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("disposable: checking the storage file %s: %w", d.storagePath, err)
 	}
-	if !info.Mode().IsRegular() {
-		return nil
+	if err == nil && info.Mode().IsRegular() {
+		if err := os.Remove(d.storagePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("disposable: removing the storage file %s: %w", d.storagePath, err)
+		}
 	}
-	if err := os.Remove(d.storagePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("disposable: removing the storage file %s: %w", d.storagePath, err)
-	}
+	// The list in use may have come from a file that another process removed before this
+	// call: a reload reconciles it with the storage either way.
 	d.stale.Store(true)
 	return nil
 }
@@ -145,8 +143,13 @@ func writeStorage(path string, data []byte) error {
 }
 
 // SaveToCache puts domains in the cache for CacheTTL, PHP's saveToCache. Without a cache it does
-// nothing. An empty list or an empty entry is an error, where PHP stored the empty list; the
-// cached list then stays as it was.
+// nothing, as PHP did for an omitted, null or empty list. With a cache, an empty list or an
+// empty entry is an error and the cached list stays as it was; PHP did nothing then.
+//
+// It takes the lock of the write path, so the write and the trust it restores cannot interleave
+// with a save whose cache write failed. That trust is this process's own: a process that
+// distrusted its cache reads it again after its own successful write, or after it is built
+// again, not after another process updated the list.
 func (d *Domains) SaveToCache(ctx context.Context, domains []string) error {
 	if d.cache == nil {
 		return nil
@@ -155,6 +158,8 @@ func (d *Domains) SaveToCache(ctx context.Context, domains []string) error {
 	if err != nil {
 		return err
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if err := d.cache.Put(ctx, d.cacheKey, data, d.cacheTTL); err != nil {
 		return fmt.Errorf("disposable: writing the cache: %w", err)
 	}

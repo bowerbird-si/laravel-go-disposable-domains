@@ -118,7 +118,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		return fmt.Errorf("laraveldisposable: %w", err)
 	}
 	app.Services(domains)
-	app.Commands(&updateCommand{domains: domains, shared: cfg.Cache})
+	app.Commands(&updateCommand{domains: domains, store: cfg.CacheStore, shared: cfg.Cache})
 	return nil
 }
 
