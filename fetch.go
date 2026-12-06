@@ -24,8 +24,8 @@ const DefaultMaxSourceBytes int64 = MaxListBytes
 // Fetcher reads one source, PHP's Contracts\Fetcher::handle($url). It returns the raw bytes;
 // the package parses and checks them, so a Fetcher never decides what a valid list is.
 //
-// A Fetcher's own errors may repeat its source: name sources by their position in the error
-// text instead, as Fetch does, because a source URL can carry credentials or a token.
+// A Fetcher's error text is not shown to users: Fetch reports a custom fetcher's error by its
+// category only, because the text may repeat a source that carries credentials or a token.
 type Fetcher interface {
 	Fetch(ctx context.Context, source string) ([]byte, error)
 }
@@ -57,9 +57,9 @@ func (f MXResolverFunc) LookupMX(ctx context.Context, name string) ([]*net.MX, e
 // DefaultFetcher reads http and https URLs and regular local files, PHP's
 // Fetcher\DefaultFetcher. Build it with NewDefaultFetcher.
 //
-// Its errors never repeat a source: the text of a network error holds the URL with any user
-// information and query, and an HTTP status line holds the server's own text. An error names
-// the category and keeps its cause for errors.Is.
+// Its errors never hold a source: the text gives a category, and the error keeps no cause that
+// a formatter or errors.As could reach. What stays is what errors.Is can ask: a timeout, a
+// cancellation, a missing file and a permission denial.
 type DefaultFetcher struct {
 	client   *http.Client
 	timeout  time.Duration
@@ -69,8 +69,10 @@ type DefaultFetcher struct {
 // FetcherOption configures NewDefaultFetcher.
 type FetcherOption func(*DefaultFetcher) error
 
-// WithHTTPClient sends the requests with client. Its redirect policy applies; the fetch timeout
-// and the size limit of the DefaultFetcher still do.
+// WithHTTPClient sends the requests with client. Its redirect policy applies; the fetch
+// timeout and the size limit of the DefaultFetcher still do, and the Referer header is
+// dropped from every request, so a redirect to another origin never carries the source's
+// path or query along.
 func WithHTTPClient(client *http.Client) FetcherOption {
 	return func(f *DefaultFetcher) error {
 		if isNil(client) {
@@ -115,17 +117,35 @@ func NewDefaultFetcher(opts ...FetcherOption) (*DefaultFetcher, error) {
 			return nil, err
 		}
 	}
+	// The client is copied, so the caller's is not changed, and every request goes out
+	// without a Referer, redirects included.
+	client := *f.client
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	client.Transport = noReferer{base: base}
+	f.client = &client
 	return f, nil
+}
+
+// noReferer drops the Referer header from every request. Go sets it on a redirect from the
+// previous URL's path and query, which can carry a token to another origin.
+type noReferer struct{ base http.RoundTripper }
+
+func (n noReferer) RoundTrip(request *http.Request) (*http.Response, error) {
+	request.Header.Del("Referer")
+	return n.base.RoundTrip(request)
 }
 
 // Fetch reads source, PHP's DefaultFetcher::handle, and returns the bytes: http and https URLs
 // with a 2xx status, or a regular local file. PHP accepted any stream wrapper.
 func (f *DefaultFetcher) Fetch(ctx context.Context, source string) ([]byte, error) {
 	if source == "" {
-		return nil, fmt.Errorf("%w: the source is empty", ErrUnsupportedSource)
+		return nil, newFetchError(ErrUnsupportedSource, nil, "the source is empty")
 	}
 	if scheme, _, found := strings.Cut(source, "://"); found && !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https") {
-		return nil, fmt.Errorf("%w: only http and https URLs and local paths are supported", ErrUnsupportedSource)
+		return nil, newFetchError(ErrUnsupportedSource, nil, "only http and https URLs and local paths are supported")
 	}
 	if strings.Contains(source, "://") {
 		ctx, cancel := context.WithTimeout(ctx, f.timeout)
@@ -138,20 +158,20 @@ func (f *DefaultFetcher) Fetch(ctx context.Context, source string) ([]byte, erro
 func (f *DefaultFetcher) fetchURL(ctx context.Context, source string) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the source is not a valid URL: %w", ErrFetch, transport(err))
+		return nil, newFetchError(ErrFetch, err, "the source is not a valid URL (%s)", transportText(err))
 	}
 	request.Header.Set("User-Agent", "laravel-go-disposable-domains/"+Version)
 	response, err := f.client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrFetch, transport(err))
+		return nil, newFetchError(ErrFetch, err, "%s", transportText(err))
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, fmt.Errorf("%w: the server answered with status %d", ErrFetch, response.StatusCode)
+		return nil, newFetchError(ErrFetch, nil, "the server answered with status %d", response.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, f.maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrFetch, transport(err))
+		return nil, newFetchError(ErrFetch, err, "the response could not be read (%s)", transportText(err))
 	}
 	return bounded(data, f.maxBytes)
 }
@@ -159,12 +179,12 @@ func (f *DefaultFetcher) fetchURL(ctx context.Context, source string) ([]byte, e
 func (f *DefaultFetcher) fetchFile(source string) ([]byte, error) {
 	file, _, err := openRegular(source)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the local file %w", ErrFetch, fileProblem(err))
+		return nil, newFetchError(ErrFetch, err, "the local file %s", fileText(err))
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, f.maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("%w: the local file could not be read: %w", ErrFetch, describe(err, "the local file could not be read"))
+		return nil, newFetchError(ErrFetch, err, "the local file could not be read")
 	}
 	return bounded(data, f.maxBytes)
 }
@@ -172,59 +192,111 @@ func (f *DefaultFetcher) fetchFile(source string) ([]byte, error) {
 // bounded rejects a source over maxBytes.
 func bounded(data []byte, maxBytes int64) ([]byte, error) {
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%w: the source is over %d bytes", ErrTooLarge, maxBytes)
+		return nil, newFetchError(ErrTooLarge, nil, "the source is over %d bytes", maxBytes)
 	}
 	return data, nil
 }
 
-// transport describes why a request failed without repeating the error's text, which holds
-// the URL.
-func transport(err error) error {
-	var netErr net.Error
-	switch {
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
-		return describe(err, "the request timed out")
-	case errors.Is(err, context.Canceled):
-		return describe(err, "the request was canceled")
-	}
-	return describe(err, "the request failed")
+// fetchError is every error the fetch path returns. It holds a sentinel for errors.Is, a text
+// that never repeats a source, and four answers about the cause. The cause itself is not kept,
+// so no formatter, errors.As or walk of the error tree can reach it.
+type fetchError struct {
+	sentinel   error
+	text       string
+	timedOut   bool
+	canceled   bool
+	notExist   bool
+	permission bool
 }
 
-// fileProblem describes why a local file could not be opened.
-func fileProblem(err error) error {
-	var text string
+// Error is the sentinel's text, then what happened. Neither part repeats a source.
+func (e *fetchError) Error() string { return e.sentinel.Error() + ": " + e.text }
+
+// newFetchError builds the error from a cause, which is not kept.
+func newFetchError(sentinel error, cause error, format string, args ...any) *fetchError {
+	return &fetchError{
+		sentinel:   sentinel,
+		text:       fmt.Sprintf(format, args...),
+		timedOut:   cause != nil && (errors.Is(cause, context.DeadlineExceeded) || isTimeout(cause)),
+		canceled:   errors.Is(cause, context.Canceled),
+		notExist:   errors.Is(cause, fs.ErrNotExist),
+		permission: errors.Is(cause, fs.ErrPermission),
+	}
+}
+
+// Unwrap returns the sentinel only: the cause stays out of the error tree.
+func (e *fetchError) Unwrap() error { return e.sentinel }
+
+// Is answers for the causes the error remembers and for nothing else.
+func (e *fetchError) Is(target error) bool {
+	switch target {
+	case context.DeadlineExceeded:
+		return e.timedOut
+	case context.Canceled:
+		return e.canceled
+	case fs.ErrNotExist:
+		return e.notExist
+	case fs.ErrPermission:
+		return e.permission
+	}
+	return false
+}
+
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// transportText names why a request failed, without the error's text, which holds the URL.
+func transportText(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), isTimeout(err):
+		return "the request timed out"
+	case errors.Is(err, context.Canceled):
+		return "the request was canceled"
+	}
+	return "the request failed"
+}
+
+// fileText names why a local file could not be opened.
+func fileText(err error) string {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		text = "does not exist"
+		return "does not exist"
 	case errors.Is(err, fs.ErrPermission):
-		text = "cannot be read: permission denied"
+		return "cannot be read: permission denied"
 	case errors.Is(err, errNotAFile):
-		text = "is not a regular file"
-	default:
-		text = "cannot be opened"
+		return "is not a regular file"
 	}
-	return describe(err, text)
+	return "cannot be opened"
 }
 
-// describe returns err with another text. The cause stays reachable for errors.Is and
-// errors.As, but no formatter prints it.
-func describe(err error, text string) error {
-	return described{err: err, text: text}
+// fetchFailure is what Fetch reports for a fetcher's error. The DefaultFetcher's errors pass
+// as they are, rebuilt from their own parts, so a wrapper's text is dropped too. Any other
+// error is replaced by its category: a custom fetcher's text may repeat its source.
+func fetchFailure(err error) *fetchError {
+	var own *fetchError
+	if errors.As(err, &own) {
+		return own
+	}
+	sentinel, text := ErrFetch, "the fetch failed"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), isTimeout(err):
+		sentinel, text = ErrFetch, "the fetch timed out"
+	case errors.Is(err, context.Canceled):
+		sentinel, text = ErrFetch, "the fetch was canceled"
+	case errors.Is(err, ErrTooLarge):
+		sentinel, text = ErrTooLarge, "the source is too large"
+	case errors.Is(err, ErrUnsupportedSource):
+		sentinel, text = ErrUnsupportedSource, "the source is unsupported"
+	}
+	return newFetchError(sentinel, err, "%s", text)
 }
-
-type described struct {
-	err  error
-	text string
-}
-
-func (d described) Error() string { return d.text }
-
-func (d described) Unwrap() error { return d.err }
 
 // Fetch reads every source in order and merges the lists as PHP's array_merge does: in order,
 // duplicates kept. It writes nothing. No sources give ErrNoSources. A source that cannot be
-// read, or does not hold a valid list, gives an error that names the source by its position
-// and wraps the cause; it never repeats the source itself.
+// read, or does not hold a valid list, gives an error that names the source by its position and
+// wraps a sentinel; it never repeats the source itself, whatever the fetcher's error said.
 func (d *Domains) Fetch(ctx context.Context) ([]string, error) {
 	if len(d.sources) == 0 {
 		return nil, ErrNoSources
@@ -241,7 +313,7 @@ func (d *Domains) Fetch(ctx context.Context) ([]string, error) {
 	for i, source := range d.sources {
 		data, err := fetcher.Fetch(ctx, source)
 		if err != nil {
-			return nil, fmt.Errorf("disposable: source %d: %w", i+1, err)
+			return nil, fmt.Errorf("disposable: source %d: %w", i+1, fetchFailure(err))
 		}
 		entries, err := parseBounded(data)
 		if err != nil {
