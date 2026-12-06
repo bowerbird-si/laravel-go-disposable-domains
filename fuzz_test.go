@@ -10,13 +10,38 @@ import (
 
 // scanMatches is PHP's algorithm over the port's keys: the domain's key against every entry's
 // key, exactly and at a label boundary. It walks the list; the implementation uses a set and
-// the parent labels.
+// the parent labels. The part of a fallback key after a dot is compared as PHP compared text:
+// as a valid name where it is one, otherwise as a fallback key.
 func scanMatches(entries []string, keys []string, includeSubdomains bool) bool {
 	for _, key := range keys {
 		for _, entry := range entries {
 			for _, entryKey := range entryKeys(entry) {
-				if key == entryKey || includeSubdomains && strings.HasSuffix(key, "."+entryKey) {
+				if key == entryKey {
 					return true
+				}
+				if !includeSubdomains {
+					continue
+				}
+				text, fallback := strings.CutPrefix(key, fallbackPrefix)
+				if !fallback {
+					if strings.HasSuffix(key, "."+entryKey) {
+						return true
+					}
+					continue
+				}
+				for i := range len(text) {
+					if text[i] != '.' {
+						continue
+					}
+					parent := text[i+1:]
+					if ascii, ok := normalizeDomain(parent); ok {
+						parent = ascii
+					} else {
+						parent = fallbackPrefix + parent
+					}
+					if parent == entryKey {
+						return true
+					}
 				}
 			}
 		}
@@ -87,10 +112,18 @@ func FuzzMXHostKeys(f *testing.F) {
 			t.Fatal(err)
 		}
 		got := d.IsDisposable(context.Background(), "x@front.example", CheckMX())
-		want := slices.ContainsFunc([]string{host1, host2}, func(host string) bool {
-			host = strings.TrimRight(host, ".")
-			return host != "front.example" && len(host) <= MaxEmailBytes && scanMatches(entries, candidateKeys(host), true)
-		})
+		// The email domain by itself, then each MX host at a label boundary. A host whose key
+		// is the email domain's adds nothing, and a host over MaxEmailBytes is not read.
+		want := scanMatches(entries, candidateKeys("front.example"), false)
+		for _, host := range []string{host1, host2} {
+			if want || len(host) > MaxEmailBytes {
+				continue
+			}
+			keys := candidateKeys(strings.TrimRight(host, "."))
+			if !slices.Contains(keys, "front.example") {
+				want = scanMatches(entries, keys, true)
+			}
+		}
 		if got != want {
 			t.Fatalf("IsDisposable with MX hosts %q and %q over %q = %v; the scan gives %v", host1, host2, entries, got, want)
 		}

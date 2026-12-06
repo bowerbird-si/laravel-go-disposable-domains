@@ -12,7 +12,9 @@ import (
 	disposable "github.com/bowerbird-si/laravel-go-disposable-domains"
 )
 
-// A string over MaxEmailBytes is not an address: the checks answer false without reading it.
+// A string over MaxEmailBytes is not an address: the checks answer false without reading it. The
+// address one byte over the bound ends at the same listed domain as the one at the bound, so only
+// the bound keeps it from being disposable.
 func TestEmailBound(t *testing.T) {
 	d := newList(t, []string{"yopmail.com"})
 	ctx := context.Background()
@@ -21,14 +23,11 @@ func TestEmailBound(t *testing.T) {
 		t.Fatalf("an address of exactly %d bytes is not checked", disposable.MaxEmailBytes)
 	}
 	if d.IsDisposable(ctx, padded+"a") {
-		t.Fatal("an address over MaxEmailBytes is checked")
-	}
-	if d.IsDisposable(ctx, "x@yopmail.com"+strings.Repeat(".", disposable.MaxEmailBytes)) {
-		t.Fatal("a domain over MaxEmailBytes is checked")
+		t.Fatal("an address one byte over MaxEmailBytes is checked")
 	}
 }
 
-// An entry over MaxEntryBytes can never match; it stays in the list as stored.
+// An entry whose key would be over MaxEntryBytes can never match; it stays in the list as stored.
 func TestEntryBound(t *testing.T) {
 	long := strings.Repeat("a", disposable.MaxEntryBytes+1)
 	entries := []string{long, "keep.example"}

@@ -97,9 +97,10 @@ func TestCandidateKeys(t *testing.T) {
 		{domain: "Example.COM", want: "example.com"},
 		{domain: "example.com.", want: "example.com"},
 		{domain: "YOPMAIL。COM", want: "yopmail.com"},
-		// IDNA rejects these; their key is the lower-case text, PHP's Str::lower.
-		{domain: "Foo_Bar.Example", want: "foo_bar.example"},
-		{domain: "a_b.example", want: "a_b.example"},
+		// IDNA rejects these; their key is the lower-case text behind the fallback prefix, PHP's
+		// Str::lower in a namespace of its own.
+		{domain: "Foo_Bar.Example", want: "~foo_bar.example"},
+		{domain: "a_b.example", want: "~a_b.example"},
 	} {
 		if got := one(tt.domain); got != tt.want {
 			t.Errorf("candidateKeys(%q) = %q; want %q", tt.domain, got, tt.want)
@@ -164,6 +165,10 @@ func FuzzEmailDomain(f *testing.F) {
 	for _, seed := range []string{`"a@b"@yopmail.com`, "user@ＹＯＰＭＡＩＬ.com", "user@yopmail。com", "user@скала-уфмс.рф", "example@gmail.com", "", "@", "a@", "@@", "a@b@c", "x@0", "x@example.com..", "x@[1.2.3.4]", "x@ï", "x@İ", "x@ﾝ", "x@i̇", "x@ß", "x@ﬁ", "x@\x00"} {
 		f.Add(seed)
 	}
+	// Rejected names whose lower-case text is too long for a key: an invalid byte becomes a
+	// three-byte replacement character, and U+023A a three-byte letter.
+	f.Add("x@" + strings.Repeat("\xb7", 127))
+	f.Add("x@" + strings.Repeat("\u023a", 120))
 	f.Fuzz(func(t *testing.T, email string) {
 		if len(email) > MaxEmailBytes {
 			t.Skip() // The checks answer false without reading it.
@@ -177,6 +182,9 @@ func FuzzEmailDomain(f *testing.F) {
 		}
 		keys := candidateKeys(domain)
 		for _, key := range keys {
+			if len(key) > MaxEntryBytes || key == fallbackPrefix {
+				t.Fatalf("emailDomain(%q) gives the key %q, which is over MaxEntryBytes or holds no name", email, key)
+			}
 			for _, r := range key {
 				if r >= 'A' && r <= 'Z' {
 					t.Fatalf("emailDomain(%q) gives the key %q with an upper-case letter", email, key)
@@ -190,14 +198,15 @@ func FuzzEmailDomain(f *testing.F) {
 				t.Fatalf("normalizeDomain(%q) = %q; UTS #46 lookup gives %q", domain, ascii, reference)
 			}
 		}
-		// A list holding the domain as written, or in its ASCII form, always matches it, as long
-		// as it is short enough to be an entry.
-		if len(keys) > 0 && len(keys[0]) <= MaxEntryBytes && (!listedBy([]string{domain}, domain) || !listedBy([]string{keys[0]}, domain)) {
+		// A list holding the domain as written always matches it, as long as it has a key. So
+		// does one holding the text of its key: a valid name's ASCII form, or a fallback key's.
+		if len(keys) > 0 && (!listedBy([]string{domain}, domain) || !listedBy([]string{strings.TrimPrefix(keys[0], fallbackPrefix)}, domain)) {
 			t.Fatalf("the domain %q of %q does not match a list holding that very domain", domain, email)
 		}
 		// A list holding its lower-case text matches the domain only when both spell one name.
-		if ascii, valid := normalizeDomain(domain); valid && len(ascii) <= MaxEntryBytes {
-			if lower := strings.ToLower(domain); candidateKeys(lower)[0] == ascii && !listedBy([]string{lower}, domain) {
+		if ascii, valid := normalizeDomain(domain); valid {
+			lower := strings.ToLower(domain)
+			if keys := candidateKeys(lower); len(keys) > 0 && keys[0] == ascii && !listedBy([]string{lower}, domain) {
 				t.Fatalf("the lower-case spelling of %q does not match a list holding it", domain)
 			}
 		}

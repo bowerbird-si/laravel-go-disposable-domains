@@ -49,16 +49,27 @@ func (s *snapshot) listed(key string) bool {
 
 // hasParent reports whether a domain above key is in the list: the part of key after any of
 // its dots. That is PHP's str_ends_with($candidate, '.'.$root) over every listed root, without
-// walking the list.
+// walking the list. For a fallback key the part after the dot is looked up as a valid name
+// where it is one, since PHP matched text: a rejected label does not make the rest of the name
+// rejected. Otherwise it is looked up as a fallback key.
 func (s *snapshot) hasParent(key string) bool {
+	raw, fallback := strings.CutPrefix(key, fallbackPrefix)
 	// A parent longer than MaxEntryBytes is not in the set, because such an entry is not
-	// indexed. Starting where the longest matching parent would, bounds the work for a long
-	// key that IDNA rejected.
-	for i := max(0, len(key)-MaxEntryBytes-1); i < len(key); i++ {
-		if key[i] == '.' {
-			if _, ok := s.set[key[i+1:]]; ok {
-				return true
+	// indexed. Starting where the longest matching parent would bounds the work.
+	for i := max(0, len(raw)-MaxEntryBytes-1); i < len(raw); i++ {
+		if raw[i] != '.' {
+			continue
+		}
+		parent := raw[i+1:]
+		if fallback {
+			if ascii, ok := normalizeDomain(parent); ok {
+				parent = ascii
+			} else {
+				parent = fallbackPrefix + parent
 			}
+		}
+		if _, ok := s.set[parent]; ok {
+			return true
 		}
 	}
 	return false
