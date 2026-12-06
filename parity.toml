@@ -213,6 +213,8 @@ upstream = "DisposableDomains::getDomains()"
 status = "covered"
 core = false
 tests = ["check_test.go::TestDomainsReturnsStoredEntries", "fuzz_test.go::FuzzIsDisposable"]
+# The fixtures record PHP's list without its array keys. PHP's getDomains() keeps the gaps the
+# whitelist leaves; Domains returns a dense slice.
 
 [[ability]]
 id = "disposable.domains.bootstrap"

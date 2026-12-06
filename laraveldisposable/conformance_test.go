@@ -111,22 +111,22 @@ type difference struct {
 }
 
 var differenceReasons = map[string]string{
-	"config-defaults":                                      "PHP names a fetcher class; the port's default fetcher is a value of the Fetcher type.",
-	"config-provider-binding":                              "The service is registered once as *disposable.Domains and read back with From(ctx); PHP had a container alias and a class name.",
+	"config-defaults":                                      "Structural comparison: PHP names a fetcher class; the port's default fetcher is a value of the Fetcher type, and the runner reports that type's name.",
+	"config-provider-binding":                              "Structural comparison: PHP resolved a container alias and a class name to one object. The port registers the service once as *disposable.Domains and From(ctx) is its only binding, so the runner reads that same service for both.",
 	"config-provider-publish-tag":                          "Laravel for Go has no config file to publish: the settings come from environment variables.",
 	"config-provider-composer-discovery":                   "Laravel for Go has no provider auto-discovery: the application lists the package in laravel.Options.Packages.",
 	"config-provider-boot":                                 "Laravel for Go has no string rule names to extend; the typed Indisposable rule takes the place of the string rule.",
 	"fetcher-default-null-url":                             "PHP threw InvalidArgumentException; the port returns an error wrapping ErrUnsupportedSource.",
 	"fetcher-default-empty-url":                            "PHP threw InvalidArgumentException; the port returns an error wrapping ErrUnsupportedSource.",
 	"fetcher-default-missing-file":                         "PHP threw UnexpectedValueException; the port returns an error wrapping ErrFetch and the file error.",
-	"fetcher-default-invalid-json":                         "PHP threw UnexpectedValueException; the port returns an error wrapping ErrInvalidList.",
-	"fetcher-default-empty-array":                          "Both refuse an empty array, reported differently: PHP threw UnexpectedValueException, the port returns an error wrapping ErrEmptyList.",
-	"fetcher-default-json-object":                          "PHP threw a TypeError after its checks; the port refuses anything but an array of strings with ErrInvalidList.",
-	"fetcher-default-mixed-array":                          "The port accepts only strings; PHP stored the number and the null as they came.",
+	"fetcher-default-invalid-json":                         "The Go fetcher returns the raw bytes and the package's Parse refuses them with ErrInvalidList; PHP's fetcher threw UnexpectedValueException.",
+	"fetcher-default-empty-array":                          "Both refuse an empty array, reported differently: PHP's fetcher threw UnexpectedValueException, the port's Parse returns an error wrapping ErrEmptyList.",
+	"fetcher-default-json-object":                          "The Go fetcher returns the raw bytes and the package's Parse refuses anything but an array of strings with ErrInvalidList; PHP's fetcher threw a TypeError after its checks.",
+	"fetcher-default-mixed-array":                          "The Go fetcher returns the raw bytes and the package's Parse accepts only strings; PHP's fetcher returned the number and the null as they came.",
 	"command-update-empty-sources-no-legacy":               "The port refuses an update without sources and writes nothing; PHP wrote an empty list and exited 0.",
-	"command-update-non-array-sources-fails":               "Sources are a typed list in Go, so a non-array cannot be configured; the string is one source that cannot be read, and the stored list stays.",
+	"command-update-non-array-sources-fails":               "Adapted comparison: a non-array sources value cannot be configured, sources being a typed list, so the case runs with the string as its one source. That source cannot be read and the stored list stays.",
 	"command-update-legacy-source-fallback":                "The port has no legacy single-source key: without sources the command fails and writes nothing.",
-	"command-update-invalid-fetcher-fails":                 "Any value of the Fetcher type implements the contract, so an invalid fetcher cannot be configured; the case runs with the default fetcher, which cannot read the source.",
+	"command-update-invalid-fetcher-fails":                 "Adapted comparison: an invalid fetcher cannot be configured, any value of the Fetcher type implementing the contract, so the case runs with the default fetcher, which cannot read the source.",
 	"command-update-fetch-failure-preserves-storage":       "A null source cannot be configured: an empty source is rejected at construction, before the application starts.",
 	"command-update-second-source-fails-preserves-storage": "The command exits 1 and prints the error where PHP's exception escaped; the stored list stays.",
 	"command-update-unwritable-storage-fails":              "The port creates a missing parent directory and saves the list; PHP could not write the file.",
@@ -135,7 +135,7 @@ var differenceReasons = map[string]string{
 	"matching-quoted-at-in-local-part":                     "The domain is the text after the last @; PHP took it after the first.",
 	"matching-trailing-dot-domain":                         "One trailing root dot is removed before matching; PHP compared the dot.",
 	"matching-unicode-idn-equivalent":                      "The domain is normalised to its ASCII form; PHP only lower-cased it.",
-	"mx-memoization-and-resolver-reset":                    "MX answers are not memoised, and another resolver means another service.",
+	"mx-memoization-and-resolver-reset":                    "Adapted comparison: MX answers are not memoised, and the resolver is fixed at construction, so another resolver means another service.",
 	"cache-save-and-flush":                                 "SaveToCache refuses an empty list with an error; PHP ignored it. The cached list stays in both.",
 	"cache-empty-array-recovered":                          "Loads never refill the cache; PHP's bootstrap stored the storage list there.",
 	"cache-invalid-string-recovered":                       "Loads never refill the cache; PHP's bootstrap stored the storage list there.",
@@ -152,7 +152,7 @@ var differenceReasons = map[string]string{
 	"validation-rule-object-disposable-default-message":    "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
 	"validation-string-rule-disposable":                    "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
 	"validation-uppercase-listed-domain":                   "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
-	"validation-rule-set-parameters-variants":              "Laravel for Go rules take typed options: InspectMXRecords() is the only parameter.",
+	"validation-rule-set-parameters-variants":              "Structural comparison: Laravel for Go rules take typed options, so InspectMXRecords() is the only parameter. It returns a copy of the rule, and the runner reports that option where PHP listed its parameter forms.",
 }
 
 // record writes the differences with their reasons, sorted by case.

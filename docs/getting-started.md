@@ -67,6 +67,9 @@ rule.Field(&f.Email, rule.Required, laraveldisposable.Indisposable{}.InspectMXRe
 laraveldisposable.Indisposable{}.Message("Please use a permanent :attribute.")
 ```
 
+Both return a copy of the rule with the option set; the value they are called on does not change. They
+can be chained: `Indisposable{}.InspectMXRecords().Message("…")`.
+
 ## Checks from code
 
 `laraveldisposable.From(ctx)` returns the service, PHP's `DisposableDomains` facade. The context must carry
@@ -109,16 +112,23 @@ and exits 0. Any failure exits 1 without the last line:
 - When a source cannot be fetched or does not hold a JSON array of non-empty domains, nothing is written and
   the stored list stays as it was. An empty result and a list over 8 MiB are refused the same way. The
   output names the failing source by its position and gives the category; it never repeats the source, whose
-  URL can carry credentials or a token in its query.
+  URL can carry credentials or a token in its query. That holds for a custom fetcher too: its error is
+  replaced by its category.
 - When the file is saved but the cache cannot take the list, the save stays and the output says so. The
-  process that ran the update keeps the saved list and reads the storage file until a write reaches the
-  cache again; other processes read the previous cached list until the next update succeeds.
+  process that ran the update keeps the saved list and skips the cache until one of its own writes reaches
+  it again; other processes read the previous cached list until the next update succeeds.
 
 The process that ran the update uses the new list at once. Other processes pick it up from the cache, or
 from the storage file, at their next reload (once a minute by default).
 
-Over a shared cache, a second `disposable:update` that starts while one is running exits 1 with "Another
-disposable:update is already running.": two updates cannot publish their lists in opposite orders.
+Over a shared cache, `disposable:update` holds a lock on the cache store the list is published to, the
+default store or the one `DISPOSABLE_CACHE_STORE` names. A second update that starts while one is running
+exits 1 with "Another disposable:update is already running.": two updates cannot publish their lists in
+opposite orders. The lock lasts ten minutes and is renewed while the update runs. An update that loses it
+stops before it saves, and a process that dies leaves the lock to expire.
+
+The lock comes from the cache store: a store that is not shared between processes, such as the memory
+store, stops two updates in one process only.
 
 The application decides when the update runs. To run it daily, schedule it in `laravel.Options.Schedule`:
 
@@ -168,8 +178,13 @@ else from the storage file, else the bundled list. A cached value that is not a 
 
 A storage file that is corrupt, empty or over 8 MiB is not used: the check falls back to the bundled list and
 the error is reported once per distinct message. A path that holds a directory reads as no storage file, as
-in PHP; a FIFO or a device is reported, and opening it never waits. Loading never writes the cache; only an
-update or a save does, so a process that reads an old storage file cannot replace a newer list for everyone.
+in PHP; a FIFO or a device is reported. On Unix the file is opened without blocking, so opening it never
+waits; a local read has no deadline. Loading never writes the cache; only an update or a save does, so a
+process that reads an old storage file cannot replace a newer list for everyone.
+
+A process whose cache write failed skips the cache from then on, until one of its own writes reaches it
+again or the service is built again. An update in another process does not change that: such a process
+reads its storage file, or the bundled list when it has none, until then.
 
 The cache key is trusted: whoever can write it chooses the list, because a cached list comes before the
 storage file. Give write access to the cache store only to the application and to what runs its updates.
@@ -178,8 +193,9 @@ storage file. Give write access to the cache store only to the application and t
 
 A whitelist entry is removed from the list, and it matches like a list entry: case-insensitively and in any
 spelling. An address on that domain then passes, unless something else rejects it: a subdomain of it that is
-listed in its own right, or with MX inspection a mail host on a listed domain. With subdomain matching on,
-the unlisted subdomains of a whitelisted domain pass as well.
+listed in its own right, or with MX inspection a mail host on a listed domain. The whitelist does not change
+subdomain matching: with it on, the unlisted subdomains of a whitelisted domain pass, and a listed domain
+above it still rejects the address.
 
 ```sh
 DISPOSABLE_WHITELIST=yopmail.com,mailinator.com
@@ -195,15 +211,17 @@ records of the email domain. When one of its mail hosts is on the list, or is a 
 the address is disposable. This catches a domain whose mail a disposable service handles.
 
 - A listed domain is decided without a lookup.
+- The lookup asks for the absolute ASCII name of the domain, with its root dot. A domain that is not a valid
+  name is not looked up.
 - Each lookup gets a context that ends after `DISPOSABLE_MX_TIMEOUT` (5 seconds), and a service runs at
   most 64 at a time. The default resolver honours that deadline; a custom resolver that ignores its context
   is not stopped.
 - A lookup that fails, times out or cannot start gives no MX verdict. The domain is still checked by its own
-  name, so a listed domain is always rejected.
+  name, so a listed domain is always rejected. Records a resolver returns together with an error are used.
 - MX hosts are checked even when the email domain is whitelisted, as in PHP.
 
 An address over 4096 bytes (`disposable.MaxEmailBytes`) fails the rule as an invalid address before the
-email rule reads it.
+email rule reads it. The framework reads the whole value once before that, to tell whether it is blank.
 
 Each inspection adds a DNS query to the validation. It is off by default.
 

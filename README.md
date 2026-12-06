@@ -95,6 +95,13 @@ below. Each of those is recorded with the port's result and its reason in
 [`laraveldisposable/testdata/differences.json`](laraveldisposable/testdata/differences.json); PHP's result
 is in the fixture of the case. The test fails when the port's answer drifts from what is recorded.
 
+Two kinds of recorded case are not an observed difference in behaviour, and their reason says so.
+A **structural comparison** reports the Go shape of something PHP has in another form, such as a fetcher
+class name, a container alias or a string rule's parameters. An **adapted comparison** runs the nearest Go
+configuration for a PHP one that Go cannot express, such as a non-array `sources` value. The fixtures
+record PHP's lists without their array keys, so one difference is not visible in them: `Domains` returns a
+dense slice, where PHP's `getDomains()` keeps the gaps left by the whitelist.
+
 **Configuration and API**
 
 - **No legacy `source` key.** `DISPOSABLE_SOURCES` lists every source; PHP's single-source fallback has no
@@ -107,10 +114,14 @@ is in the fixture of the case. The test fails when the port's answer drifts from
   grow with every submitted domain and keep stale answers.
 - **The cached list expires, and an empty list is not cached.** The Laravel for Go cache has no entry without
   an expiry, so a saved list lives 30 days (`disposable.DefaultCacheTTL`) instead of until the next update.
-  `SaveToCache` refuses an empty list with an error; PHP ignored it without a word. The cached list stays.
+  With a cache configured, `SaveToCache` refuses an empty list or an empty entry with an error and leaves
+  the cached list as it was. Without a cache it does nothing, as PHP did for an omitted, null or empty
+  list. `Domains` returns a dense slice; PHP's `getDomains()` kept the gaps that removing whitelisted
+  entries left.
 - **No string rule.** Laravel for Go has no string rule names to extend or give parameters to.
   `laraveldisposable.Indisposable{}.InspectMXRecords()` replaces `indisposable:mx` and
-  `(new Indisposable)->inspectMxRecords()`.
+  `(new Indisposable)->inspectMxRecords()`. The rule's options return a copy; the value they are called
+  on does not change.
 - **The rule carries its message.** PHP reported the translation key `validation.indisposable` and left the
   text to the application. The rule uses `laraveldisposable.DefaultMessage` ("The :attribute field must not be
   a disposable email address."); `.Message(text)` replaces it.
@@ -124,19 +135,23 @@ is in the fixture of the case. The test fails when the port's answer drifts from
   IDNA profile as the framework's email rule. PHP took the text after the first `@` and only lower-cased it,
   so `"a@b"@yopmail.com`, `user@ＹＯＰＭＡＩＬ.com`, `user@yopmail。com` and the Unicode spelling of a listed
   punycode domain all passed both PHP rule forms. When IDNA rejects a domain or an entry, the port compares
-  lower-case text, as PHP did. A valid name has one identity, its ASCII form, so no listed or whitelisted
-  domain reaches another one.
+  lower-case text, as PHP did. A valid name has one identity, its ASCII form, and a rejected name has a key
+  of its own, so no listed or whitelisted domain reaches another one, in whichever spelling it is given.
+  A rejected name whose lower-case text is over 253 bytes has no key and matches nothing, where PHP's text
+  comparison still found a listed parent in it. No domain name is that long.
 - **`"0"` is an ordinary domain, and comparison is string equality.** PHP returned false for `"0"`, and its
   loose `in_array` matched `x@1e3` with a listed `1000`.
 - **List and whitelist entries match case-insensitively and in any spelling.** PHP compared entries as
-  written.
-- **MX inspection is bounded.** A lookup gets a context that ends after 5 seconds
-  (`DISPOSABLE_MX_TIMEOUT`), at most 64 run at a time per service, and a listed domain is decided without
-  a lookup. A lookup that fails, times out or cannot start gives no MX verdict; the domain is still checked
-  by its own name. The timeout is the deadline handed to the resolver: the default resolver honours it, and
-  a custom resolver that ignores its context is not stopped. As in PHP, an MX host equal to the email domain
-  counts only when subdomain matching is on, and MX hosts are checked even when the email domain is
-  whitelisted.
+  written. A whitelist entry is taken off the list, and nothing more: with subdomain matching on, a listed
+  domain above it still rejects the address, as in PHP.
+- **MX inspection is bounded.** The lookup asks for the absolute ASCII name of the domain, with a context
+  that ends after 5 seconds (`DISPOSABLE_MX_TIMEOUT`); at most 64 run at a time per service, and a listed
+  domain is decided without a lookup. A domain that is not a valid name is not looked up. A lookup that
+  fails, times out or cannot start gives no MX verdict; the domain is still checked by its own name.
+  Records a resolver returns together with an error are used. The timeout is the deadline handed to the
+  resolver: the default resolver honours it, and a custom resolver that ignores its context is not stopped.
+  As in PHP, an MX host equal to the email domain counts only when subdomain matching is on, and MX hosts
+  are checked even when the email domain is whitelisted.
 
 **Storage, cache and updates**
 
@@ -147,22 +162,34 @@ is in the fixture of the case. The test fails when the port's answer drifts from
   empty entry, or a list over 8 MiB (`disposable.MaxListBytes`) is an error. PHP wrote `[]` and exited 0 for
   an empty `sources` list, and stored `[null,"x.example"]` as it came.
 - **Sources are http and https URLs and regular local files** (`disposable.DefaultFetcher`). An HTTP request
-  has a 30-second timeout and every source an 8 MiB cap. A local file is opened without blocking and must be
-  a regular file. PHP accepted any PHP stream wrapper. A failing source is named by its position in the
-  error: no error repeats a source URL, which can carry credentials or a token in its query.
+  has a 30-second timeout and every source an 8 MiB cap. On Unix a local file is opened without blocking and
+  must be a regular file; a local read has no deadline. PHP accepted any PHP stream wrapper. The client sends
+  no `Referer`, so a redirect to another origin does not carry the source's path and query; a client given
+  with `WithHTTPClient` keeps its own redirect policy. A failing source is named by its position in the
+  error, by category only: no error repeats a source, which can carry credentials or a token in its query.
+  That holds for a custom `Fetcher` too: its error is replaced by its category, and its cause is kept out
+  of the error. `errors.Is` still tells a timeout, a cancellation, a missing file and a permission denial
+  apart.
 - **The storage write is atomic** (temporary file, fsync, rename), and a missing parent directory is
   created; PHP could not write the file then. After `SaveToStorage` and `Update` the saved list is in use at
-  once; PHP waited for `bootstrap()`. `FlushStorage` makes the next check reload.
+  once; PHP waited for `bootstrap()`. `FlushStorage` makes the next check reload, which reads the cache
+  first as ever: `FlushCache` removes a list kept there.
 - **Loads never refill the cache.** Only `SaveToStorage`, `Update` and `SaveToCache` write it, so a process
   reading an old storage file cannot replace a newer list for every process; PHP's `bootstrap()` refilled it.
-  When the cache refuses a new list, the process that saved it keeps the list and reads the storage file
-  until a write reaches the cache again. The whitelist applies to a list from the cache too, which PHP
-  skipped. A cached value that is not a valid list is removed, as in PHP.
+  When the cache refuses a new list, the process that saved it keeps the list and skips the cache until one
+  of its own writes reaches it again, or it is built again. An update by another process does not change
+  that. The whitelist applies to a list from the cache too, which PHP skipped. A cached value that is not a
+  valid list is removed, as in PHP.
+- **Over a shared cache, `disposable:update` holds a lock on that cache store while it runs.** The lock
+  lasts ten minutes and is renewed while the update runs, so two updates cannot publish their lists in
+  opposite orders. An update that loses the lock stops before it saves. A process that dies leaves the
+  lock to expire, ten minutes after its last renewal.
 - **The list is held in memory.** It reloads at most once a minute (`DISPOSABLE_REFRESH_INTERVAL`), after a
   write, or on `Bootstrap`.
 - **Long input is not read.** An address over `disposable.MaxEmailBytes` (4096 bytes) fails the rule as an
-  invalid address before the email rule reads it, and a list entry over `disposable.MaxEntryBytes` (253
-  bytes) takes no part in matching. PHP had no bounds.
+  invalid address before the email rule reads it, and the checks answer false without reading it. A key
+  over `disposable.MaxEntryBytes` (253 bytes) takes no part in matching; its entry stays in the list as
+  stored. PHP had no bounds.
 
 [Migrating from PHP](docs/migrating-from-php.md) has the Go equivalent of each PHP call.
 
@@ -186,7 +213,7 @@ laraveldisposable.New(func(cfg *laraveldisposable.Config) {
 | --- | --- | --- |
 | `DISPOSABLE_SOURCES` | `https://cdn.jsdelivr.net/gh/disposable/disposable-email-domains@master/domains.json` | Comma-separated sources for `disposable:update`: http and https URLs, or local paths. Unset, blank, `null` and `empty` all select the default. |
 | `DISPOSABLE_STORAGE` | `storage/framework/disposable_domains.json` | The file `disposable:update` writes. A relative path is relative to the application's base path. |
-| `DISPOSABLE_WHITELIST` | empty | Comma-separated domains that are never disposable. |
+| `DISPOSABLE_WHITELIST` | empty | Comma-separated domains that are taken off the list. With subdomain matching on, a listed domain above one still rejects the address. |
 | `DISPOSABLE_INCLUDE_SUBDOMAINS` | `false` | A subdomain of a listed domain is disposable too. |
 | `DISPOSABLE_CACHE_ENABLED` | `true` | Keep the list in the application's cache, shared between processes. |
 | `DISPOSABLE_CACHE_STORE` | the application's default store | Another cache store, by name. |
@@ -201,6 +228,8 @@ Run `disposable:update` to replace the bundled list with the current one from th
 "Fetching from source...", "Saving response to storage..." and "Disposable domains list updated
 successfully.", and exits 0. Any failure exits 1 without the last line. A fetch or validation failure leaves
 the stored list as it was. A cache that cannot take the list does not undo the save, and the output says so.
+Over a shared cache, a second update that starts while one is running exits 1 with "Another
+disposable:update is already running."
 
 Scheduling the update is the application's choice, in `laravel.Options.Schedule`:
 
@@ -223,7 +252,7 @@ inspection and the framework-free package.
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-73 tests · 105 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+88 tests · 105 PHP fixtures · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 ## Contributing

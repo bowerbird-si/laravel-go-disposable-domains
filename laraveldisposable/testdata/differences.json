@@ -76,7 +76,7 @@
     }
   },
   "command-update-invalid-fetcher-fails": {
-    "reason": "Any value of the Fetcher type implements the contract, so an invalid fetcher cannot be configured; the case runs with the default fetcher, which cannot read the source.",
+    "reason": "Adapted comparison: an invalid fetcher cannot be configured, any value of the Fetcher type implementing the contract, so the case runs with the default fetcher, which cannot read the source.",
     "result": {
       "active_domains": [
         "keep.example"
@@ -114,7 +114,7 @@
     }
   },
   "command-update-non-array-sources-fails": {
-    "reason": "Sources are a typed list in Go, so a non-array cannot be configured; the string is one source that cannot be read, and the stored list stays.",
+    "reason": "Adapted comparison: a non-array sources value cannot be configured, sources being a typed list, so the case runs with the string as its one source. That source cannot be read and the stored list stays.",
     "result": {
       "active_domains": "\u003cBUNDLED\u003e",
       "active_domains_count": 109388,
@@ -176,7 +176,7 @@
     }
   },
   "config-defaults": {
-    "reason": "PHP names a fetcher class; the port's default fetcher is a value of the Fetcher type.",
+    "reason": "Structural comparison: PHP names a fetcher class; the port's default fetcher is a value of the Fetcher type, and the runner reports that type's name.",
     "result": {
       "cache": {
         "enabled": true,
@@ -193,7 +193,7 @@
     }
   },
   "config-provider-binding": {
-    "reason": "The service is registered once as *disposable.Domains and read back with From(ctx); PHP had a container alias and a class name.",
+    "reason": "Structural comparison: PHP resolved a container alias and a class name to one object. The port registers the service once as *disposable.Domains and From(ctx) is its only binding, so the runner reads that same service for both.",
     "result": {
       "alias_class": "*disposable.Domains",
       "class_class": "*disposable.Domains",
@@ -223,7 +223,7 @@
     }
   },
   "fetcher-default-empty-array": {
-    "reason": "Both refuse an empty array, reported differently: PHP threw UnexpectedValueException, the port returns an error wrapping ErrEmptyList.",
+    "reason": "Both refuse an empty array, reported differently: PHP's fetcher threw UnexpectedValueException, the port's Parse returns an error wrapping ErrEmptyList.",
     "result": {
       "domains": null,
       "error_class": "disposable.ErrEmptyList",
@@ -241,7 +241,7 @@
     }
   },
   "fetcher-default-invalid-json": {
-    "reason": "PHP threw UnexpectedValueException; the port returns an error wrapping ErrInvalidList.",
+    "reason": "The Go fetcher returns the raw bytes and the package's Parse refuses them with ErrInvalidList; PHP's fetcher threw UnexpectedValueException.",
     "result": {
       "domains": null,
       "error_class": "disposable.ErrInvalidList",
@@ -250,7 +250,7 @@
     }
   },
   "fetcher-default-json-object": {
-    "reason": "PHP threw a TypeError after its checks; the port refuses anything but an array of strings with ErrInvalidList.",
+    "reason": "The Go fetcher returns the raw bytes and the package's Parse refuses anything but an array of strings with ErrInvalidList; PHP's fetcher threw a TypeError after its checks.",
     "result": {
       "domains": null,
       "error_class": "disposable.ErrInvalidList",
@@ -268,7 +268,7 @@
     }
   },
   "fetcher-default-mixed-array": {
-    "reason": "The port accepts only strings; PHP stored the number and the null as they came.",
+    "reason": "The Go fetcher returns the raw bytes and the package's Parse accepts only strings; PHP's fetcher returned the number and the null as they came.",
     "result": {
       "domains": null,
       "error_class": "disposable.ErrInvalidList",
@@ -326,7 +326,7 @@
     }
   },
   "mx-memoization-and-resolver-reset": {
-    "reason": "MX answers are not memoised, and another resolver means another service.",
+    "reason": "Adapted comparison: MX answers are not memoised, and the resolver is fixed at construction, so another resolver means another service.",
     "result": {
       "after_reset": false,
       "calls_after_reset": 1,
@@ -417,7 +417,7 @@
     }
   },
   "validation-rule-set-parameters-variants": {
-    "reason": "Laravel for Go rules take typed options: InspectMXRecords() is the only parameter.",
+    "reason": "Structural comparison: Laravel for Go rules take typed options, so InspectMXRecords() is the only parameter. It returns a copy of the rule, and the runner reports that option where PHP listed its parameter forms.",
     "result": {
       "typed_rule": "Indisposable{}.InspectMXRecords()"
     }
