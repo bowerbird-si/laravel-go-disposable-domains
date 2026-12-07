@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       recover:
-        description: Finish an existing tagged release whose packages are already published.
+        description: Finish a release from existing verified tags.
         type: boolean
         default: false
 
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  KIT_SHA: 1f7f588764c914e6abf4422ffcd0aca848cf0b9d # kit-v0.2.6
+  KIT_SHA: 046431d9881ecb6df5c1f49927120ac78da2af93 # kit-v0.3.6
   VERSION: ${{ inputs.version }}
 
 concurrency:
@@ -195,7 +195,7 @@ jobs:
         with:
           go-version-file: package/go.mod
           cache: false
-      - name: Check the release receipt and published packages
+      - name: Check the release receipt and registry state
         id: recover
         env:
           GH_TOKEN: ${{ github.token }}

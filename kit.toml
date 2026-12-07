@@ -2,8 +2,8 @@
 # `kit upgrade` updates [kit]; the rest is yours. Reference: the kit's README.
 
 [kit]
-version = "0.2.6"
-commit = "1f7f588764c914e6abf4422ffcd0aca848cf0b9d"
+version = "0.3.6"
+commit = "046431d9881ecb6df5c1f49927120ac78da2af93"
 
 [package]
 name = "laravel-go-disposable-domains"
