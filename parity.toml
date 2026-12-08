@@ -196,7 +196,7 @@ id = "disposable.domains.mx_memoization"
 upstream = "In-memory $mxCache of resolved MX targets, keyed by domain"
 status = "diverged"
 core = false
-reason = "MX answers are not memoised: a Go service lives for the whole process, so the memo would grow with every submitted domain and keep stale answers; the resolver's own cache serves repeats."
+reason = "MX answers are not memoised: a Go service lives for the whole process, so the memo would grow with every submitted domain and keep stale answers."
 tests = ["mx_test.go::TestCheckMX"]
 
 [[ability]]

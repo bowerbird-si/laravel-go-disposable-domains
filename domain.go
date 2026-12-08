@@ -93,6 +93,40 @@ func candidateKeys(domain string) []string {
 	return nil
 }
 
+// parentKeys returns the keys of the domains above domain, for subdomain matching, each taken
+// from the spelling as written: a part that IDNA accepts has its ASCII form, any other its
+// fallback key. A valid name gives the parts of its ASCII form. A rejected name gives one key
+// per part of its own text, so a parent that is a valid name keeps its identity: the parent of
+// "bad_.İ.example" is "İ.example", not "i.example", although Go lower-cases both to one text.
+// A name without a key of its own has no parents either.
+func parentKeys(domain string) []string {
+	name, ok := trimRootDot(domain)
+	if !ok || len(name) > MaxEmailBytes {
+		return nil
+	}
+	keys := candidateKeys(name)
+	if len(keys) == 0 {
+		return nil
+	}
+	text, valid := keys[0], !strings.HasPrefix(keys[0], fallbackPrefix)
+	if !valid {
+		text = name
+	}
+	var parents []string
+	for i := range len(text) - 1 {
+		if text[i] != '.' {
+			continue
+		}
+		part := text[i+1:]
+		if valid {
+			parents = append(parents, part)
+		} else {
+			parents = append(parents, candidateKeys(part)...)
+		}
+	}
+	return parents
+}
+
 // entryKeys returns the key a list entry or a whitelist entry is matched by, the same way.
 func entryKeys(entry string) []string {
 	return candidateKeys(entry)

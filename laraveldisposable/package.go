@@ -39,8 +39,9 @@ type Config struct {
 	// application's base path. DISPOSABLE_STORAGE sets it; the default is
 	// storage/framework/disposable_domains.json, as in PHP.
 	StoragePath string
-	// Whitelist lists domains that are never disposable. DISPOSABLE_WHITELIST sets it,
-	// comma-separated.
+	// Whitelist lists the domains that are taken off the list. DISPOSABLE_WHITELIST sets it,
+	// comma-separated. With IncludeSubdomains on, a listed domain above one still rejects the
+	// address, and so does a listed MX host.
 	Whitelist []string
 	// IncludeSubdomains matches subdomains of listed domains. DISPOSABLE_INCLUDE_SUBDOMAINS
 	// sets it.
@@ -80,8 +81,10 @@ func New(configure ...func(cfg *Config)) *Package {
 // the disposable:update command: PHP's register() and boot(). It builds everything again on
 // each call, so an application that registers twice gets the same registrations.
 //
-// An invalid setting from a configure function is returned as an error; an invalid
-// environment variable is reported by the framework with the others.
+// The settings are checked here: an invalid one, from a configure function or from an
+// environment variable, is returned as an error and the application does not start. A cache
+// store that does not exist, or that cannot hold the list, is found later, when it is first
+// used: a check then reports it and reads the storage file, and the update command exits 1.
 func (p *Package) Register(app *laravel.Registrar) error {
 	env := app.Env()
 	cfg := DefaultConfig(env, app.Config().App)
@@ -92,6 +95,10 @@ func (p *Package) Register(app *laravel.Registrar) error {
 	}
 	if cfg.StoragePath != "" && !filepath.IsAbs(cfg.StoragePath) {
 		cfg.StoragePath = filepath.Join(app.Config().App.BasePath, cfg.StoragePath)
+	}
+	// On a store that keeps values and locks in one place, the list would overwrite the lock.
+	if cfg.CacheKey == updateLockName {
+		return fmt.Errorf("laraveldisposable: the cache key %q is reserved for the update lock", cfg.CacheKey)
 	}
 	opts := []disposable.Option{
 		disposable.WithWhitelist(cfg.Whitelist...),
@@ -182,28 +189,43 @@ type cacheBridge struct {
 // cacheTimeout bounds one cache call, so a slow store cannot hold a request.
 const cacheTimeout = 2 * time.Second
 
-// cacheContext bounds cache operations, keeps them outside the caller's transaction, and reads
-// from the writer.
+// cacheContext bounds cache and lock operations, keeps them outside the caller's transaction,
+// and reads from the writer. The write tracking is a fresh one for the call: the caller's own
+// tracking is left as it was, so later reads of the request are not sent to the writer.
 func cacheContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(db.ReadFromWriter(db.Outside(ctx)), cacheTimeout)
+	return context.WithTimeout(db.ReadFromWriter(db.TrackWrites(db.Outside(ctx))), cacheTimeout)
 }
 
-// client returns the cache and the prefix it stores its keys under. An unknown or unavailable
-// store is returned as an error instead of the panic the cache raises.
-func (b cacheBridge) client(ctx context.Context) (c *cache.Cache, prefix string, err error) {
+// oneStore resolves the cache store named name, "" or "default" being the application's own,
+// and returns it with its prefix. A store that cannot be resolved is an error instead of the
+// panic the cache raises. A failover store is an error too: it writes to the first store that
+// answers and later reads from the first that answers, so after a failback it can serve a list
+// older than the storage file.
+func oneStore(ctx context.Context, name string) (c *cache.Cache, prefix string, err error) {
 	defer func() {
 		if failed := recover(); failed != nil {
-			store := cmp.Or(b.store, "default")
-			err = fmt.Errorf("laraveldisposable: cannot resolve the cache store %q: %v", store, failed)
+			c, prefix, err = nil, "", fmt.Errorf("laraveldisposable: cannot resolve the cache store %q: %v", cmp.Or(name, "default"), failed)
 		}
 	}()
+	if name != "" && name != "default" {
+		c = cache.Use(name).Resolve(ctx)
+	} else {
+		c = cache.From(ctx)
+	}
+	prefix = config.From(ctx).Cache.Prefix
+	if _, failover := c.Store().(*cache.FailoverStore); failover {
+		return nil, "", fmt.Errorf("laraveldisposable: the cache store %q is a failover store, which cannot hold the list: name one of its stores in DISPOSABLE_CACHE_STORE, or disable the cache", cmp.Or(name, "default"))
+	}
+	return c, prefix, nil
+}
+
+// client returns the cache and the prefix it stores its keys under, or an error for a store
+// that cannot be resolved or cannot hold the list.
+func (b cacheBridge) client(ctx context.Context) (*cache.Cache, string, error) {
 	if b.fixed != nil {
 		return b.fixed, b.prefix, nil
 	}
-	if b.store != "" && b.store != "default" {
-		return cache.Use(b.store).Resolve(ctx), config.From(ctx).Cache.Prefix, nil
-	}
-	return cache.From(ctx), config.From(ctx).Cache.Prefix, nil
+	return oneStore(ctx, b.store)
 }
 
 // Get returns the cached list as the bytes in the store. A value over MaxListBytes is reported

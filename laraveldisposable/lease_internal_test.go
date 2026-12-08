@@ -24,12 +24,22 @@ func lockContext(t *testing.T) context.Context {
 	return app.Context(context.Background())
 }
 
-// shortenLock makes the update lock live updateLock for the test and restores it after.
+// shortenLock makes the update lock live ttl for the test and restores it after.
 func shortenLock(t *testing.T, ttl, renewEvery time.Duration) {
 	t.Helper()
 	previousLock, previousRenew := updateLock, updateRenewEvery
 	updateLock, updateRenewEvery = ttl, renewEvery
 	t.Cleanup(func() { updateLock, updateRenewEvery = previousLock, previousRenew })
+}
+
+// acquire takes the update lock on the default store of the application in ctx.
+func acquire(t *testing.T, ctx context.Context) *lease {
+	t.Helper()
+	current := &lease{lock: (&cache.Cache{}).Lock(updateLockName, updateLock)}
+	if ok, err := current.call(ctx, current.lock.Acquire); err != nil || !ok {
+		t.Fatalf("acquiring the lock: %v", err)
+	}
+	return current
 }
 
 // renew extends the lock while an update runs, well past the lock's lifetime. When another
@@ -38,10 +48,7 @@ func TestLeaseRenewsTheLock(t *testing.T) {
 	const ttl = 60 * time.Millisecond
 	shortenLock(t, ttl, 10*time.Millisecond)
 	ctx := lockContext(t)
-	current := &lease{lock: (&cache.Cache{}).Lock(updateLockName, updateLock)}
-	if ok, err := current.call(func() (bool, error) { return current.lock.Acquire(ctx) }); err != nil || !ok {
-		t.Fatalf("acquiring the lock: %v", err)
-	}
+	current := acquire(t, ctx)
 	stop := current.renew(ctx)
 	defer stop()
 	time.Sleep(3 * ttl)
@@ -70,8 +77,16 @@ func TestLeaseRenewsTheLock(t *testing.T) {
 func TestLeaseReportsAnUnknownStore(t *testing.T) {
 	ctx := lockContext(t)
 	current := &lease{store: "no-such-store", lock: cache.Use("no-such-store").Lock(updateLockName, time.Minute)}
-	ok, err := current.call(func() (bool, error) { return current.lock.Acquire(ctx) })
+	ok, err := current.call(ctx, current.lock.Acquire)
 	if ok || err == nil || !strings.Contains(err.Error(), `cannot resolve the cache store "no-such-store"`) {
 		t.Fatalf("acquiring on an unknown store = %v, %v, want an error naming the store", ok, err)
+	}
+}
+
+// A nil lease is always held: a local update has no lock to lose.
+func TestNilLeaseIsHeld(t *testing.T) {
+	var current *lease
+	if held, err := current.held(context.Background()); err != nil || !held {
+		t.Fatalf("a nil lease is not held: %v, %v", held, err)
 	}
 }

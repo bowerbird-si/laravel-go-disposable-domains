@@ -28,12 +28,17 @@ func (d *Domains) list(ctx context.Context) *snapshot {
 	} else {
 		d.mu.Lock()
 	}
-	err := error(nil)
+	err, repeat := error(nil), false
 	if d.due() { // Checked again under the lock: another caller may just have reloaded.
 		err = d.load(ctx)
+		// Decided under the lock, in the order of the loads: the handler runs outside it.
+		repeat = err != nil && d.reported == err.Error()
+		d.note(err)
 	}
 	d.mu.Unlock()
-	d.report(ctx, err)
+	if err != nil && !repeat {
+		d.onError(ctx, err)
+	}
 	return d.current.Load()
 }
 
@@ -78,6 +83,9 @@ func (d *Domains) load(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("disposable: the cache could not be read: %w", err))
 		}
 		if ok || errors.Is(err, ErrInvalidList) {
+			// The removal is a call apart from the read: a valid list that another process publishes
+			// in between is removed too, and loads then read the storage file, or the bundled list,
+			// until a write fills the cache again.
 			if ferr := d.cache.Forget(ctx, d.cacheKey); ferr != nil {
 				errs = append(errs, fmt.Errorf("disposable: the invalid cached list could not be removed: %w", ferr))
 			}
@@ -132,18 +140,6 @@ func (d *Domains) note(err error) {
 		return
 	}
 	d.reported = err.Error()
-}
-
-// report passes a load error to the error handler, once per distinct message until a load
-// succeeds. It is called without d.mu held.
-func (d *Domains) report(ctx context.Context, err error) {
-	d.mu.Lock()
-	repeat := err != nil && d.reported == err.Error()
-	d.note(err)
-	d.mu.Unlock()
-	if err != nil && !repeat {
-		d.onError(ctx, err)
-	}
 }
 
 // Bootstrap reloads the list now, PHP's bootstrap: the cache, then the storage file, then the

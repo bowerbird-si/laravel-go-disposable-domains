@@ -41,54 +41,35 @@ func newSnapshot(entries []string, blocked map[string]struct{}) *snapshot {
 	return s
 }
 
-// listed reports whether key is in the list.
-func (s *snapshot) listed(key string) bool {
-	_, ok := s.set[key]
-	return ok
-}
-
-// hasParent reports whether a domain above key is in the list: the part of key after any of
-// its dots. That is PHP's str_ends_with($candidate, '.'.$root) over every listed root, without
-// walking the list. For a fallback key the part after the dot is looked up as a valid name
-// where it is one, since PHP matched text: a rejected label does not make the rest of the name
-// rejected. Otherwise it is looked up as a fallback key.
-func (s *snapshot) hasParent(key string) bool {
-	raw, fallback := strings.CutPrefix(key, fallbackPrefix)
-	// A parent longer than MaxEntryBytes is not in the set, because such an entry is not
-	// indexed. Starting where the longest matching parent would bounds the work.
-	for i := max(0, len(raw)-MaxEntryBytes-1); i < len(raw); i++ {
-		if raw[i] != '.' {
-			continue
-		}
-		parent := raw[i+1:]
-		if fallback {
-			if ascii, ok := normalizeDomain(parent); ok {
-				parent = ascii
-			} else {
-				parent = fallbackPrefix + parent
-			}
-		}
-		if _, ok := s.set[parent]; ok {
-			return true
-		}
+// matches reports whether one of keys is in the list or, when subdomains count, one of parents
+// is. The keys of a domain and of its parents come from parentKeys and candidateKeys; the list
+// is a set, so nothing walks it.
+func (s *snapshot) matches(keys, parents []string, includeSubdomains bool) bool {
+	if s.any(keys) {
+		return true
 	}
-	return false
+	return includeSubdomains && s.any(parents)
 }
 
-// matches reports whether one of keys is in the list, or, when subdomains count, has a parent
-// in the list.
-func (s *snapshot) matches(keys []string, includeSubdomains bool) bool {
+// any reports whether one of keys is in the list.
+func (s *snapshot) any(keys []string) bool {
 	for _, key := range keys {
-		if s.listed(key) || includeSubdomains && s.hasParent(key) {
+		if _, ok := s.set[key]; ok {
 			return true
 		}
 	}
 	return false
 }
 
-// mxHostKeys returns the keys of the MX hosts of domain, each once. Records the resolver
-// returns are used even when it also returns an error.
-func (d *Domains) mxHostKeys(ctx context.Context, domain string) []string {
+// mxHost is an MX host with its key and the keys of the domains above it.
+type mxHost struct {
+	key     string
+	parents []string
+}
+
+// mxHosts returns the MX hosts of domain, each once. Records the resolver returns are used even
+// when it also returns an error.
+func (d *Domains) mxHosts(ctx context.Context, domain string) []mxHost {
 	select {
 	case d.mxSlots <- struct{}{}:
 		defer func() { <-d.mxSlots }()
@@ -99,7 +80,7 @@ func (d *Domains) mxHostKeys(ctx context.Context, domain string) []string {
 	defer cancel()
 
 	records, _ := d.mxResolver.LookupMX(ctx, domain) // A lookup error gives no hosts: PHP's dns_get_record returning false.
-	var hosts []string
+	var hosts []mxHost
 	seen := make(map[string]struct{}, len(records))
 	for _, record := range records {
 		// A host over MaxEmailBytes is no name a resolver returns for a name this short.
@@ -108,12 +89,13 @@ func (d *Domains) mxHostKeys(ctx context.Context, domain string) []string {
 		}
 		// PHP lower-cases the target and removes every trailing dot, which also drops the
 		// null MX of RFC 7505, ".".
-		for _, key := range candidateKeys(strings.TrimRight(record.Host, ".")) {
+		host := strings.TrimRight(record.Host, ".")
+		for _, key := range candidateKeys(host) {
 			if _, duplicate := seen[key]; duplicate {
 				continue
 			}
 			seen[key] = struct{}{}
-			hosts = append(hosts, key)
+			hosts = append(hosts, mxHost{key: key, parents: parentKeys(host)})
 		}
 	}
 	return hosts

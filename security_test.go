@@ -150,6 +150,46 @@ func TestDefaultFetcherErrorsCarryNoCause(t *testing.T) {
 	}
 }
 
+// The classifications of a joined error are all kept, whichever comes first, around the default
+// fetcher's own errors too. A package sentinel wins over a cancellation in the text.
+func TestJoinedFetchErrorsKeepTheirClassifications(t *testing.T) {
+	missing := &fs.PathError{Op: "open", Path: "/missing", Err: fs.ErrNotExist}
+	denied := &fs.PathError{Op: "open", Path: "/denied", Err: fs.ErrPermission}
+	timedOut := &url.Error{Op: "Get", URL: "https://lists.example/", Err: context.DeadlineExceeded}
+	defaultFetcher, err := disposable.NewDefaultFetcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, own := defaultFetcher.Fetch(context.Background(), filepath.Join(t.TempDir(), "missing.json"))
+	for name, tt := range map[string]struct {
+		cause    error
+		contains string
+		kept     []error
+	}{
+		"missing file and cancellation":    {errors.Join(missing, context.Canceled), "the fetch was canceled", []error{fs.ErrNotExist, context.Canceled}},
+		"too large and cancellation":       {errors.Join(fmt.Errorf("%w: 9 bytes", disposable.ErrTooLarge), context.Canceled), "the source is too large", []error{disposable.ErrTooLarge, context.Canceled}},
+		"timeout and permission denied":    {errors.Join(timedOut, denied), "the fetch timed out", []error{context.DeadlineExceeded, fs.ErrPermission}},
+		"the default's and a cancellation": {errors.Join(own, context.Canceled), "does not exist", []error{disposable.ErrFetch, fs.ErrNotExist, context.Canceled}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fetcher := disposable.FetcherFunc(func(context.Context, string) ([]byte, error) { return nil, tt.cause })
+			d, err := disposable.New(disposable.WithFetcher(fetcher))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = d.Fetch(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tt.contains) {
+				t.Fatalf("Fetch error = %v, want %q", err, tt.contains)
+			}
+			for _, classification := range tt.kept {
+				if !errors.Is(err, classification) {
+					t.Errorf("errors.Is(err, %v) is false for %v", classification, err)
+				}
+			}
+		})
+	}
+}
+
 // referers records the Referer header of every request a server answers.
 type referers struct {
 	mu     sync.Mutex

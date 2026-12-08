@@ -123,12 +123,18 @@ from the storage file, at their next reload (once a minute by default).
 
 Over a shared cache, `disposable:update` holds a lock on the cache store the list is published to, the
 default store or the one `DISPOSABLE_CACHE_STORE` names. A second update that starts while one is running
-exits 1 with "Another disposable:update is already running.": two updates cannot publish their lists in
-opposite orders. The lock lasts ten minutes and is renewed while the update runs. An update that loses it
-stops before it saves, and a process that dies leaves the lock to expire.
+exits 1 with "Another disposable:update is already running." The lock lasts ten minutes and is renewed
+while the update runs.
+
+The lock is a cooperation between updates, not a fence. An update that finds it lost before it saves
+saves nothing, and one that finds it lost after it saved removes the cached list, so the next check reads
+the storage file. The lock cannot order two updates that both reached their save: where the order of the
+lists matters, run the update from one scheduler. A process that dies leaves the lock to expire.
 
 The lock comes from the cache store: a store that is not shared between processes, such as the memory
-store, stops two updates in one process only.
+store, stops two updates in one process only. On the discard store the update runs without a lock. A
+failover store cannot hold the list and is refused: name one of its stores in `DISPOSABLE_CACHE_STORE`, or
+disable the cache.
 
 The application decides when the update runs. To run it daily, schedule it in `laravel.Options.Schedule`:
 
@@ -159,7 +165,8 @@ Settings come from environment variables. Defaults are in the second column.
 | `DISPOSABLE_REFRESH_INTERVAL` | `1m` | How often a check reloads the list; `0` loads it once. |
 | `DISPOSABLE_MX_TIMEOUT` | `5s` | The bound of one MX lookup. |
 
-An invalid value stops the application at start.
+An invalid value stops the application at start. A cache store that does not exist, or is a failover store,
+is found when it is first used: a check then reports it and reads the storage file, and the update exits 1.
 
 The configure functions of `laraveldisposable.New` change the settings in code, after the package reads the
 environment. `Config` has a field for each variable, plus `Fetcher` and `MXResolver`:
@@ -177,9 +184,9 @@ The service loads the list on the first check: from the cache when it is enabled
 else from the storage file, else the bundled list. A cached value that is not a valid list is removed.
 
 A storage file that is corrupt, empty or over 8 MiB is not used: the check falls back to the bundled list and
-the error is reported once per distinct message. A path that holds a directory reads as no storage file, as
-in PHP; a FIFO or a device is reported. On Unix the file is opened without blocking, so opening it never
-waits; a local read has no deadline. Loading never writes the cache; only an update or a save does, so a
+the error is reported once per run of the same message. A path that holds a directory reads as no storage file, as
+in PHP; a FIFO or a device is reported. On Unix the file is opened with `O_NONBLOCK`, so a FIFO never waits
+for a writer; a local read has no deadline. Loading never writes the cache; only an update or a save does, so a
 process that reads an old storage file cannot replace a newer list for everyone.
 
 A process whose cache write failed skips the cache from then on, until one of its own writes reaches it
@@ -216,14 +223,15 @@ the address is disposable. This catches a domain whose mail a disposable service
 - Each lookup gets a context that ends after `DISPOSABLE_MX_TIMEOUT` (5 seconds), and a service runs at
   most 64 at a time. The default resolver honours that deadline; a custom resolver that ignores its context
   is not stopped.
-- A lookup that fails, times out or cannot start gives no MX verdict. The domain is still checked by its own
+- A lookup that yields no usable records gives no MX verdict. The domain is still checked by its own
   name, so a listed domain is always rejected. Records a resolver returns together with an error are used.
 - MX hosts are checked even when the email domain is whitelisted, as in PHP.
 
 An address over 4096 bytes (`disposable.MaxEmailBytes`) fails the rule as an invalid address before the
 email rule reads it. The framework reads the whole value once before that, to tell whether it is blank.
 
-Each inspection adds a DNS query to the validation. It is off by default.
+An inspection that reaches the resolver adds a DNS query to the validation: a listed domain, a domain that
+is not a valid name and a saturated service skip it. It is off by default.
 
 ## Without Laravel
 

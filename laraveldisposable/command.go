@@ -14,16 +14,15 @@ import (
 	disposable "github.com/bowerbird-si/laravel-go-disposable-domains"
 )
 
-// updateLock is how long a running disposable:update holds the lock that stops a second one
-// over the same cache, and updateRenewEvery how often the command extends it while it runs. An
-// update that takes longer is protected as long as the renewals succeed; one that loses the
-// lock does not save. They are variables for the tests.
+// updateLock is how long a running disposable:update holds the lock on the cache store, and
+// updateRenewEvery how often the command extends it while it runs. They are variables for the
+// tests.
 var (
 	updateLock       = 10 * time.Minute
 	updateRenewEvery = updateLock / 3
 )
 
-// updateLockName is the lock's name on the cache store.
+// updateLockName is the lock's name on the cache store. The cache key must not be the same.
 const updateLockName = "disposable-domains:update"
 
 // updateCommand is disposable:update. Register installs it; the command holds the service it
@@ -44,6 +43,11 @@ func (*updateCommand) Description() string {
 }
 
 // lease is the lock a shared update holds. A local one has none, a nil lease.
+//
+// The lock is a cooperation between updates, not a fence: it stops a second update that starts
+// while one is running, and an update that finds it has lost the lock, before it saves or after
+// it saved. It cannot order two updates that both reached their save, so where the order of
+// the lists matters one scheduler runs the update.
 type lease struct {
 	lock  *cache.AtomicLock
 	store string
@@ -51,15 +55,18 @@ type lease struct {
 	lost atomic.Bool
 }
 
-// call runs one lock operation. The framework panics when the cache store cannot be resolved;
-// that becomes an error naming the store.
-func (l *lease) call(op func() (bool, error)) (ok bool, err error) {
+// call runs one lock operation. Each one reads the store from its writer, so an owner read is
+// not answered by a stale replica, ends after cacheTimeout, and turns the framework's panic
+// over a store that cannot be resolved into an error naming the store.
+func (l *lease) call(ctx context.Context, op func(context.Context) (bool, error)) (ok bool, err error) {
+	ctx, cancel := cacheContext(ctx)
+	defer cancel()
 	defer func() {
 		if failed := recover(); failed != nil {
 			ok, err = false, fmt.Errorf("laraveldisposable: cannot resolve the cache store %q: %v", cmp.Or(l.store, "default"), failed)
 		}
 	}()
-	return op()
+	return op(ctx)
 }
 
 // held reports whether this update still holds the lock. A nil lease is always held.
@@ -70,7 +77,7 @@ func (l *lease) held(ctx context.Context) (bool, error) {
 	if l.lost.Load() {
 		return false, nil
 	}
-	return l.call(func() (bool, error) { return l.lock.IsOwned(ctx) })
+	return l.call(ctx, l.lock.IsOwned)
 }
 
 // renew extends the lock until stop is called, and marks it lost when a renewal fails. It
@@ -89,7 +96,7 @@ func (l *lease) renew(ctx context.Context) (stop func()) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				ok, err := l.call(func() (bool, error) { return l.lock.Refresh(ctx) })
+				ok, err := l.call(ctx, l.lock.Refresh)
 				if err != nil || !ok {
 					l.lost.Store(true)
 					return
@@ -103,20 +110,34 @@ func (l *lease) renew(ctx context.Context) (stop func()) {
 	}
 }
 
+// release frees the lock after the command's output, whatever the update's outcome was. A
+// release that fails is reported and leaves the lock to expire.
+func (l *lease) release(ctx context.Context, out *console.Console) {
+	_, err := l.call(ctx, func(ctx context.Context) (bool, error) { return l.lock.Release(ctx) })
+	if err != nil {
+		out.Warnf("The update lock was not released: %v. It expires within %s.", err, updateLock)
+	}
+}
+
 // Run fetches the sources and saves the merged list, with the output of PHP's command. Over a
-// shared cache it holds a lock on the cache store the list is published to, so two updates
-// cannot publish their lists in opposite orders. The lock is renewed while the update runs; an
-// update that loses it stops before it saves.
+// shared cache the update holds a lock on the cache store the list is published to, renewed
+// while it runs. An update that finds the lock lost saves nothing; one that finds it lost after
+// the save removes the cached list, so the next check reads the storage file.
 func (c *updateCommand) Run(ctx context.Context, out *console.Console) error {
 	if !c.shared {
 		return c.update(ctx, out, nil)
+	}
+	// A store that cannot hold the list is refused before anything is fetched.
+	if _, _, err := oneStore(ctx, c.store); err != nil {
+		out.Errorf("Could not lock the update: %v", err)
+		return console.Exit(1)
 	}
 	current := &lease{store: c.store}
 	current.lock = (&cache.Cache{}).Lock(updateLockName, updateLock)
 	if c.store != "" && c.store != "default" {
 		current.lock = cache.Use(c.store).Lock(updateLockName, updateLock)
 	}
-	acquired, err := current.call(func() (bool, error) { return current.lock.Acquire(ctx) })
+	acquired, err := current.call(ctx, current.lock.Acquire)
 	if err != nil {
 		out.Errorf("Could not lock the update: %v", err)
 		return console.Exit(1)
@@ -125,20 +146,24 @@ func (c *updateCommand) Run(ctx context.Context, out *console.Console) error {
 		out.Error("Another disposable:update is already running.")
 		return console.Exit(1)
 	}
-	stop := current.renew(ctx)
-	runErr := c.update(ctx, out, current)
-	stop()
-	// The release comes after the output, so what was printed is the update's own outcome. A
-	// release that fails leaves the lock to expire.
-	_, releaseErr := current.call(func() (bool, error) { return current.lock.Release(ctx) })
-	if runErr == nil && releaseErr != nil {
-		out.Warnf("The update is saved, but the update lock was not released: %v. It expires in %s.", releaseErr, updateLock)
+	// A store that acquires a lock and reports no owner keeps none, as the discard store does
+	// not: there is nothing to renew or to lose, so the update runs without a lock.
+	owned, err := current.held(ctx)
+	if err != nil {
+		out.Errorf("Could not lock the update: %v", err)
+		return console.Exit(1)
 	}
-	return runErr
+	if !owned {
+		out.Verbose("The cache store keeps no lock: this update runs without one.")
+		return c.update(ctx, out, nil)
+	}
+	stop := current.renew(ctx)
+	defer stop()
+	defer current.release(ctx, out) // Also after a panic in a fetcher or in the output.
+	return c.update(ctx, out, current)
 }
 
-// update is the command's work. With a lease, it checks that the lock is still held before
-// the list is saved.
+// update is the command's work. With a lease, the lock is checked before the save and after it.
 func (c *updateCommand) update(ctx context.Context, out *console.Console, current *lease) error {
 	out.Line("Fetching from source...")
 	entries, err := c.domains.Fetch(ctx)
@@ -168,6 +193,21 @@ func (c *updateCommand) update(ctx context.Context, out *console.Console, curren
 		return console.Exit(1)
 	default:
 		out.Errorf("Could not write to storage (%s)! %v", c.domains.StoragePath(), err)
+		return console.Exit(1)
+	}
+	// The lock can change hands while the save runs, and the check before it does not cover
+	// that. The cache may then hold a list older than the file: it is removed, so the next
+	// check reads the storage file, which holds the latest save.
+	held, err = current.held(ctx)
+	if err != nil {
+		out.Warnf("The update lock could not be checked after the save: %v.", err)
+	} else if !held {
+		if forgotten := c.domains.FlushCache(ctx); forgotten != nil {
+			out.Errorf("The lock on the update was lost while it saved, and the cached list could not be removed: %v.", forgotten)
+		} else {
+			out.Error("The lock on the update was lost while it saved: another update may have run. The cached list was removed, so the next check reads the storage file.")
+		}
+		out.Error("Run updates from one scheduler.")
 		return console.Exit(1)
 	}
 	out.Success("Disposable domains list updated successfully.")

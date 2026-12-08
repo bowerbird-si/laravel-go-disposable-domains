@@ -12,18 +12,20 @@ import (
 	disposable "github.com/bowerbird-si/laravel-go-disposable-domains"
 )
 
-// A string over MaxEmailBytes is not an address: the checks answer false without reading it. The
-// address one byte over the bound ends at the same listed domain as the one at the bound, so only
-// the bound keeps it from being disposable.
+// A string over MaxEmailBytes is not an address: IsDisposable answers false without reading it,
+// and IsNotDisposable and IsIndisposable answer true. The address one byte over the bound has
+// one byte more in its local part and ends at the same listed domain as the one at the bound,
+// so only the bound keeps it from being disposable.
 func TestEmailBound(t *testing.T) {
 	d := newList(t, []string{"yopmail.com"})
 	ctx := context.Background()
 	padded := strings.Repeat("a", disposable.MaxEmailBytes-len("@yopmail.com")) + "@yopmail.com"
-	if !d.IsDisposable(ctx, padded) {
-		t.Fatalf("an address of exactly %d bytes is not checked", disposable.MaxEmailBytes)
+	if !d.IsDisposable(ctx, padded) || d.IsNotDisposable(ctx, padded) || d.IsIndisposable(ctx, padded) {
+		t.Fatalf("an address of exactly %d bytes on a listed domain is not disposable", disposable.MaxEmailBytes)
 	}
-	if d.IsDisposable(ctx, padded+"a") {
-		t.Fatal("an address one byte over MaxEmailBytes is checked")
+	over := "a" + padded
+	if d.IsDisposable(ctx, over) || !d.IsNotDisposable(ctx, over) || !d.IsIndisposable(ctx, over) {
+		t.Fatalf("an address of %d bytes is checked; the bound is %d", len(over), disposable.MaxEmailBytes)
 	}
 }
 

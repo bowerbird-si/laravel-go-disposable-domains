@@ -93,7 +93,10 @@ func TestIndisposable(t *testing.T) {
 }
 
 // A value over disposable.MaxEmailBytes is not an address: it fails with the email rule's
-// message, and the email rule itself never reads it.
+// message, and the email rule itself never reads it. The address at the bound and the one over
+// it differ by one byte of the local part and end at the same listed domain, and the framework's
+// email rule accepts both: IDNA maps the soft hyphens away. So only this rule's bound tells
+// them apart.
 func TestIndisposableRejectsOversizedValues(t *testing.T) {
 	app, _ := newApp(t, nil)
 	ctx := scoped(app)
@@ -111,9 +114,19 @@ func TestIndisposableRejectsOversizedValues(t *testing.T) {
 			}
 		})
 	}
-	// At the bound the address is still checked.
-	if passed, _ := checkValue(ctx, t, strings.Repeat("a", disposable.MaxEmailBytes-len("@yopmail.com"))+"@yopmail.com", laraveldisposable.Indisposable{}); passed {
-		t.Error("an address of exactly MaxEmailBytes on a listed domain passed")
+	// A soft hyphen is two bytes: 2040 of them with "adaa@" and "yopmail.com" make exactly the bound.
+	atBound := "adaa@" + strings.Repeat("\u00ad", (disposable.MaxEmailBytes-len("adaa@yopmail.com"))/2) + "yopmail.com"
+	over := "a" + atBound
+	for _, email := range []string{atBound, over} {
+		if passed, _ := check(ctx, t, email, rule.Email); !passed {
+			t.Fatalf("precondition: the framework's email rule refuses an address of %d bytes", len(email))
+		}
+	}
+	if passed, messages := check(ctx, t, atBound, laraveldisposable.Indisposable{}); passed || !slices.Equal(messages, []string{disposableMessage}) {
+		t.Errorf("an address of exactly MaxEmailBytes on a listed domain answered %v with %q, want the disposable message", passed, messages)
+	}
+	if passed, messages := check(ctx, t, over, laraveldisposable.Indisposable{}); passed || !slices.Equal(messages, []string{emailMessage}) {
+		t.Errorf("an address of %d bytes answered %v with %q, want the email rule's message", len(over), passed, messages)
 	}
 }
 

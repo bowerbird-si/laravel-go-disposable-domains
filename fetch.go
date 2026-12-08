@@ -69,10 +69,11 @@ type DefaultFetcher struct {
 // FetcherOption configures NewDefaultFetcher.
 type FetcherOption func(*DefaultFetcher) error
 
-// WithHTTPClient sends the requests with client. Its redirect policy applies; the fetch
-// timeout and the size limit of the DefaultFetcher still do, and the Referer header is
-// dropped from every request, so a redirect to another origin never carries the source's
-// path or query along.
+// WithHTTPClient sends the requests with client. Its redirect policy applies: it runs before
+// the header is dropped and can read the previous URL. The fetch timeout and the size limit of
+// the DefaultFetcher still do, and the Referer header is dropped from every request that leaves
+// the client, so a redirect to another origin never carries the source's path or query. The
+// transport of the client is trusted as the caller's own.
 func WithHTTPClient(client *http.Client) FetcherOption {
 	return func(f *DefaultFetcher) error {
 		if isNil(client) {
@@ -129,13 +130,20 @@ func NewDefaultFetcher(opts ...FetcherOption) (*DefaultFetcher, error) {
 	return f, nil
 }
 
-// noReferer drops the Referer header from every request. Go sets it on a redirect from the
-// previous URL's path and query, which can carry a token to another origin.
+// noReferer drops the Referer header from every request, in any spelling of its name. Go sets it
+// on a redirect from the previous URL's path and query, which can carry a token to another
+// origin. The request is copied first, as the RoundTripper contract asks. A redirect policy
+// given with WithHTTPClient runs before this, on the header Go generated for the redirect.
 type noReferer struct{ base http.RoundTripper }
 
 func (n noReferer) RoundTrip(request *http.Request) (*http.Response, error) {
-	request.Header.Del("Referer")
-	return n.base.RoundTrip(request)
+	copied := request.Clone(request.Context())
+	for name := range copied.Header {
+		if strings.EqualFold(name, "Referer") {
+			delete(copied.Header, name)
+		}
+	}
+	return n.base.RoundTrip(copied)
 }
 
 // Fetch reads source, PHP's DefaultFetcher::handle, and returns the bytes: http and https URLs
@@ -224,6 +232,14 @@ func newFetchError(sentinel error, cause error, format string, args ...any) *fet
 	}
 }
 
+// absorb keeps the classifications that err carries anywhere in its tree.
+func (e *fetchError) absorb(err error) {
+	e.timedOut = e.timedOut || errors.Is(err, context.DeadlineExceeded) || isTimeout(err)
+	e.canceled = e.canceled || errors.Is(err, context.Canceled)
+	e.notExist = e.notExist || errors.Is(err, fs.ErrNotExist)
+	e.permission = e.permission || errors.Is(err, fs.ErrPermission)
+}
+
 // Unwrap returns the sentinel only: the cause stays out of the error tree.
 func (e *fetchError) Unwrap() error { return e.sentinel }
 
@@ -272,23 +288,27 @@ func fileText(err error) string {
 }
 
 // fetchFailure is what Fetch reports for a fetcher's error. The DefaultFetcher's errors pass
-// as they are, rebuilt from their own parts, so a wrapper's text is dropped too. Any other
-// error is replaced by its category: a custom fetcher's text may repeat its source.
+// by their own text and sentinel, so a wrapper's text is dropped too. Any other error is
+// replaced by its category: a custom fetcher's text may repeat its source. The classifications
+// are read from the whole error, joined errors and wrappers included, and kept apart from the
+// text: one of them is not lost because another comes first.
 func fetchFailure(err error) *fetchError {
 	var own *fetchError
 	if errors.As(err, &own) {
-		return own
+		failure := *own
+		failure.absorb(err)
+		return &failure
 	}
 	sentinel, text := ErrFetch, "the fetch failed"
 	switch {
-	case errors.Is(err, context.DeadlineExceeded), isTimeout(err):
-		sentinel, text = ErrFetch, "the fetch timed out"
-	case errors.Is(err, context.Canceled):
-		sentinel, text = ErrFetch, "the fetch was canceled"
 	case errors.Is(err, ErrTooLarge):
 		sentinel, text = ErrTooLarge, "the source is too large"
 	case errors.Is(err, ErrUnsupportedSource):
 		sentinel, text = ErrUnsupportedSource, "the source is unsupported"
+	case errors.Is(err, context.DeadlineExceeded), isTimeout(err):
+		text = "the fetch timed out"
+	case errors.Is(err, context.Canceled):
+		text = "the fetch was canceled"
 	}
 	return newFetchError(sentinel, err, "%s", text)
 }

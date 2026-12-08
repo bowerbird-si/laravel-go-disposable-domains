@@ -9,39 +9,31 @@ import (
 )
 
 // scanMatches is PHP's algorithm over the port's keys: the domain's key against every entry's
-// key, exactly and at a label boundary. It walks the list; the implementation uses a set and
-// the parent labels. The part of a fallback key after a dot is compared as PHP compared text:
-// as a valid name where it is one, otherwise as a fallback key.
-func scanMatches(entries []string, keys []string, includeSubdomains bool) bool {
-	for _, key := range keys {
-		for _, entry := range entries {
-			for _, entryKey := range entryKeys(entry) {
-				if key == entryKey {
+// key, exactly, and with subdomain matching the key of every part of the domain after a dot,
+// as the domain is spelled, against every entry's key. It walks the list; the implementation
+// uses a set and the keys of the parents.
+func scanMatches(entries []string, domain string, includeSubdomains bool) bool {
+	keys := candidateKeys(domain)
+	for _, entry := range entries {
+		for _, key := range keys {
+			if slices.Contains(entryKeys(entry), key) {
+				return true
+			}
+		}
+		if !includeSubdomains || len(keys) == 0 {
+			continue
+		}
+		name, ok := trimRootDot(domain)
+		if !ok {
+			continue
+		}
+		for i := range len(name) - 1 {
+			if name[i] != '.' {
+				continue
+			}
+			for _, key := range candidateKeys(name[i+1:]) {
+				if slices.Contains(entryKeys(entry), key) {
 					return true
-				}
-				if !includeSubdomains {
-					continue
-				}
-				text, fallback := strings.CutPrefix(key, fallbackPrefix)
-				if !fallback {
-					if strings.HasSuffix(key, "."+entryKey) {
-						return true
-					}
-					continue
-				}
-				for i := range len(text) {
-					if text[i] != '.' {
-						continue
-					}
-					parent := text[i+1:]
-					if ascii, ok := normalizeDomain(parent); ok {
-						parent = ascii
-					} else {
-						parent = fallbackPrefix + parent
-					}
-					if parent == entryKey {
-						return true
-					}
 				}
 			}
 		}
@@ -58,6 +50,10 @@ func FuzzIsDisposable(f *testing.F) {
 	// A name IDNA rejects and an entry it accepts never match: separate identities.
 	f.Add("user@bad_.ünïcøde.example", `["ünïcøde.example"]`, true)
 	f.Add("user@İ.example", `["i.example","İ.example"]`, false)
+	// The parent of a rejected name is the spelling as written, not its lower-case text.
+	f.Add("user@bad_.İ.example", `["i.example"]`, true)
+	f.Add("user@bad_.İ.example", `["İ.example"]`, true)
+	f.Add("user@"+strings.Repeat("İ", 60)+".example", `["`+strings.Repeat("i", 60)+`.example"]`, true)
 	f.Fuzz(func(t *testing.T, email, list string, includeSubdomains bool) {
 		entries, err := Parse([]byte(list))
 		if err != nil {
@@ -79,7 +75,7 @@ func FuzzIsDisposable(f *testing.F) {
 			return
 		}
 		got := d.IsDisposable(ctx, email)
-		if want := len(email) <= MaxEmailBytes && scanMatches(entries, candidateKeys(domain), includeSubdomains); got != want {
+		if want := len(email) <= MaxEmailBytes && scanMatches(entries, domain, includeSubdomains); got != want {
 			t.Fatalf("IsDisposable(%q) over %q with subdomains %v = %v; the scan gives %v", email, entries, includeSubdomains, got, want)
 		}
 		if loaded := d.Domains(ctx); !slices.Equal(loaded, entries) {
@@ -89,13 +85,14 @@ func FuzzIsDisposable(f *testing.F) {
 }
 
 // FuzzMXHostKeys feeds whatever a resolver may return through the MX path: two host names of
-// any shape. A match is the scan over the keys of those hosts, each at a label boundary, and
-// nothing panics.
+// any shape. A match is the scan over each host, at a label boundary, and nothing panics.
 func FuzzMXHostKeys(f *testing.F) {
 	f.Add("MAIL.YOPMAIL.COM..", "mx.clean.example", `["yopmail.com"]`)
 	f.Add(".", "", `["com"]`)
 	f.Add("ＭＡＩＬ.yopmail.com", "a_b.example", `["mail.yopmail.com","a_b.example"]`)
-	f.Add("yopmail.com.", "x", `["yopmail.com"]`) // A host equal to the email domain adds nothing.
+	// A host equal to the email domain adds nothing: with it counted, the listed parent would.
+	f.Add("front.example.", "x", `["example"]`)
+	f.Add("bad_.İ.example", "", `["i.example"]`)
 	f.Fuzz(func(t *testing.T, host1, host2, list string) {
 		entries, err := Parse([]byte(list))
 		if err != nil {
@@ -114,14 +111,14 @@ func FuzzMXHostKeys(f *testing.F) {
 		got := d.IsDisposable(context.Background(), "x@front.example", CheckMX())
 		// The email domain by itself, then each MX host at a label boundary. A host whose key
 		// is the email domain's adds nothing, and a host over MaxEmailBytes is not read.
-		want := scanMatches(entries, candidateKeys("front.example"), false)
-		for _, host := range []string{host1, host2} {
-			if want || len(host) > MaxEmailBytes {
+		want := scanMatches(entries, "front.example", false)
+		for _, raw := range []string{host1, host2} {
+			if want || len(raw) > MaxEmailBytes {
 				continue
 			}
-			keys := candidateKeys(strings.TrimRight(host, "."))
-			if !slices.Contains(keys, "front.example") {
-				want = scanMatches(entries, keys, true)
+			host := strings.TrimRight(raw, ".")
+			if !slices.Contains(candidateKeys(host), "front.example") {
+				want = scanMatches(entries, host, true)
 			}
 		}
 		if got != want {

@@ -105,8 +105,8 @@ These differences are deliberate. Each one is tested.
   punycode domain all passed both PHP rule forms. When IDNA rejects a domain or an entry, the port compares
   lower-case text, as PHP did. A valid name has one identity, its ASCII form, and a rejected name has a key
   of its own, so no listed or whitelisted domain reaches another one, in whichever spelling it is given.
-  A rejected name whose lower-case text is over 253 bytes has no key and matches nothing, where PHP's text
-  comparison still found a listed parent in it. No domain name is that long.
+  A rejected name whose key, with its prefix, would be over 253 bytes has no key and matches nothing, where
+  PHP's text comparison still found a listed parent in it. No domain name is that long.
 - **`"0"` is an ordinary domain, and comparison is string equality.** PHP returned false for `"0"`, and its
   loose `in_array` matched `x@1e3` with a listed `1000`.
 - **List and whitelist entries match case-insensitively and in any spelling.** PHP compared entries as
@@ -115,7 +115,7 @@ These differences are deliberate. Each one is tested.
 - **MX inspection is bounded.** The lookup asks for the absolute ASCII name of the domain, with a context
   that ends after 5 seconds (`DISPOSABLE_MX_TIMEOUT`); at most 64 run at a time per service, and a listed
   domain is decided without a lookup. A domain that is not a valid name is not looked up. A lookup that
-  fails, times out or cannot start gives no MX verdict; the domain is still checked by its own name.
+  yields no usable records gives no MX verdict; the domain is still checked by its own name.
   Records a resolver returns together with an error are used. The timeout is the deadline handed to the
   resolver: the default resolver honours it, and a custom resolver that ignores its context is not stopped.
   As in PHP, an MX host equal to the email domain counts only when subdomain matching is on, and MX hosts
@@ -124,21 +124,21 @@ These differences are deliberate. Each one is tested.
 **Storage, cache and updates**
 
 - **A broken storage file falls back to the bundled list.** A file that is corrupt, empty or over 8 MiB is
-  ignored, and the error is reported once per distinct message. PHP threw a `TypeError` on every request for
+  ignored, and the error is reported once per run of the same message. PHP threw a `TypeError` on every request for
   a corrupt file, and loaded `[]` for an empty one, so every address passed.
 - **`disposable:update` refuses a bad list and writes nothing.** No sources, an empty result, a non-string or
   empty entry, or a list over 8 MiB (`disposable.MaxListBytes`) is an error. PHP wrote `[]` and exited 0 for
   an empty `sources` list, and stored `[null,"x.example"]` as it came.
 - **Sources are http and https URLs and regular local files** (`disposable.DefaultFetcher`). An HTTP request
-  has a 30-second timeout and every source an 8 MiB cap. On Unix a local file is opened without blocking and
-  must be a regular file; a local read has no deadline. PHP accepted any PHP stream wrapper. The client sends
-  no `Referer`, so a redirect to another origin does not carry the source's path and query; a client given
-  with `WithHTTPClient` keeps its own redirect policy. An error names a failing source by its position and
+  has a 30-second timeout and every source an 8 MiB cap. On Unix a local file is opened with `O_NONBLOCK`,
+  so a FIFO never waits for a writer, and it must be a regular file; a local read has no deadline. PHP
+  accepted any PHP stream wrapper. The client sends no `Referer`, so a redirect to another origin does not
+  carry the source's path or query; a client given with `WithHTTPClient` keeps its own redirect policy. An error names a failing source by its position and
   gives its category only: it never repeats the source. That holds for a custom `Fetcher` too, whose error
   is replaced by its category and whose cause is kept out of the error. `errors.Is` still tells a timeout, a
   cancellation, a missing file and a permission denial apart.
-- **The storage write is atomic** (temporary file, fsync, rename), and a missing parent directory is
-  created. After `SaveToStorage` and `Update` the saved list is in use at once; PHP waited for
+- **The storage write replaces the file by rename**, after a temporary file in the same directory and an
+  fsync of it. A missing parent directory is created. After `SaveToStorage` and `Update` the saved list is in use at once; PHP waited for
   `bootstrap()`. `FlushStorage` makes the next check reload, which reads the cache first as ever:
   `FlushCache` removes a list kept there.
 - **Loads never refill the cache.** Only `SaveToStorage`, `Update` and `SaveToCache` write it, so a process
@@ -148,12 +148,15 @@ These differences are deliberate. Each one is tested.
   that. The whitelist applies to a list from the cache too, which PHP skipped. A cached value that is not a
   valid list is removed, as in PHP.
 - **Over a shared cache, `disposable:update` holds a lock on that cache store while it runs.** The lock
-  lasts ten minutes and is renewed while the update runs, so two updates cannot publish their lists in
-  opposite orders. An update that loses the lock stops before it saves. A process that dies leaves the
-  lock to expire, ten minutes after its last renewal.
+  lasts ten minutes and is renewed while the update runs. It is a cooperation between updates, not a fence:
+  an update that finds it lost before it saves saves nothing, and one that finds it lost after it saved
+  removes the cached list. It cannot order two updates that both reached their save, so where the order of
+  the lists matters, one scheduler runs the update. On the discard store the update runs without a lock,
+  and a failover store is refused.
 - **Long input is not read.** An address over `disposable.MaxEmailBytes` (4096 bytes) fails the rule as an
-  invalid address before the email rule reads it, and the checks answer false without reading it. The
-  framework reads the whole value once before the rule, to tell whether it is blank. A key over
-  `disposable.MaxEntryBytes` (253 bytes) takes no part in matching; its entry stays in the list as stored.
+  invalid address before the email rule reads it; `IsDisposable` answers false without reading it, and
+  `IsNotDisposable` and `IsIndisposable` answer true. The framework reads the whole value before the rule,
+  to tell whether it is blank. A key over `disposable.MaxEntryBytes` (253 bytes) takes no part in matching;
+  its entry stays in the list as stored.
 - **The list is held in memory.** It reloads at most once a minute (`DISPOSABLE_REFRESH_INTERVAL`), after a
   write, or on `Bootstrap`.

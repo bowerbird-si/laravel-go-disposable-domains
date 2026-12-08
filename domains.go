@@ -80,7 +80,9 @@ type Domains struct {
 }
 
 // New returns a Domains: PHP's new DisposableDomains($cache) followed by its setters. It does no
-// I/O. An option that receives an invalid value makes New return an error.
+// I/O. The options are checked here: an empty source or cache key, a duration that is not
+// positive or negative as stated, or a nil fetcher or MX resolver makes New return an error. A
+// nil cache means no cache. Nothing else is read until the first check.
 func New(opts ...Option) (*Domains, error) {
 	s := settings{
 		cacheKey:        DefaultCacheKey,
@@ -117,9 +119,10 @@ func New(opts ...Option) (*Domains, error) {
 // Option configures New.
 type Option func(*settings) error
 
-// WithWhitelist sets the domains that are never disposable, PHP's setWhitelist and the config
-// key whitelist. Entries match like list entries: a listed subdomain of a whitelisted domain is
-// still disposable.
+// WithWhitelist sets the domains that are taken off the list, PHP's setWhitelist and the config
+// key whitelist. An entry matches like a list entry and removes it, and nothing more: with
+// subdomain matching on, a listed domain above it still rejects the address, and so does a
+// listed MX host.
 func WithWhitelist(domains ...string) Option {
 	return func(s *settings) error {
 		s.whitelist = slices.Clone(domains)
@@ -148,7 +151,7 @@ func WithStoragePath(path string) Option {
 }
 
 // WithCache keeps the list in c between processes, PHP's constructor argument and the config
-// key cache.enabled. Nil, the default, means no cache.
+// key cache.enabled. A nil cache, typed or not, means no cache.
 func WithCache(c Cache) Option {
 	return func(s *settings) error {
 		if isNil(c) {
@@ -247,8 +250,9 @@ func WithMXTimeout(timeout time.Duration) Option {
 }
 
 // WithErrorHandler sets what receives load errors that happen during a check, which has no
-// error to return. An error is passed once until a load succeeds or a different error comes.
-// The default logs it. WithBootstrap, SaveToStorage and Update return their errors instead.
+// error to return. The same message is passed once per run: it is passed again after a load
+// ended with another message or with no error. The default logs it. Bootstrap, SaveToStorage
+// and Update return their errors instead.
 func WithErrorHandler(handle func(ctx context.Context, err error)) Option {
 	return func(s *settings) error {
 		if isNil(handle) {

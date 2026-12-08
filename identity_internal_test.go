@@ -2,6 +2,7 @@ package disposable
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,6 +136,40 @@ func TestRejectedNameMatchesItsParentAsText(t *testing.T) {
 		}
 		if stored(t, tt.entries).IsDisposable(ctx, tt.email) {
 			t.Errorf("%s: the parent rejects %q without subdomain matching", name, tt.email)
+		}
+	}
+}
+
+// A rejected name finds its listed parent by the spelling as written. The parent of
+// "bad_.İ.example" is "İ.example", a valid name of its own, and never "i.example", although Go
+// lower-cases both to one text. An MX host is matched the same way.
+func TestRejectedNameKeepsItsParentsIdentity(t *testing.T) {
+	ctx := context.Background()
+	for name, tt := range map[string]struct {
+		entries    []string
+		email      string
+		disposable bool
+	}{
+		"the parent as written":              {[]string{"İ.example"}, "user@bad_.İ.example", true},
+		"not the parent's lower-case twin":   {[]string{"i.example"}, "user@bad_.İ.example", false},
+		"the twin is not the written parent": {[]string{"İ.example"}, "user@bad_.i.example", false},
+		"the twin's own rejected subdomain":  {[]string{"i.example"}, "user@bad_.i.example", true},
+	} {
+		if got := stored(t, tt.entries, WithIncludeSubdomains(true)).IsDisposable(ctx, tt.email); got != tt.disposable {
+			t.Errorf("%s: IsDisposable = %v, want %v", name, got, tt.disposable)
+		}
+	}
+	for name, tt := range map[string]struct {
+		entries    []string
+		host       string
+		disposable bool
+	}{
+		"the parent as written":            {[]string{"İ.example"}, "bad_.İ.example", true},
+		"not the parent's lower-case twin": {[]string{"i.example"}, "bad_.İ.example", false},
+	} {
+		resolver := MXResolverFunc(func(context.Context, string) ([]*net.MX, error) { return []*net.MX{{Host: tt.host}}, nil })
+		if got := stored(t, tt.entries, WithMXResolver(resolver)).IsDisposable(ctx, "user@front.example", CheckMX()); got != tt.disposable {
+			t.Errorf("MX, %s: IsDisposable = %v, want %v", name, got, tt.disposable)
 		}
 	}
 }

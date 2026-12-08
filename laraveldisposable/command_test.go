@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -40,6 +41,13 @@ func (s *lockStore) ReleaseLock(ctx context.Context, name, owner string) (bool, 
 	return s.Store.ReleaseLock(ctx, name, owner)
 }
 
+// mergedVars returns a copy of base with extra on top.
+func mergedVars(base, extra map[string]string) map[string]string {
+	merged := maps.Clone(base)
+	maps.Copy(merged, extra)
+	return merged
+}
+
 // namedApp builds an application that publishes its list to the named in-memory store.
 func namedApp(t testing.TB, store cache.Store, vars map[string]string) (*laravel.App, string) {
 	t.Helper()
@@ -52,6 +60,26 @@ func namedApp(t testing.TB, store cache.Store, vars map[string]string) (*laravel
 		Config:   cfg,
 		Env:      config.NewEnv(vars),
 		Packages: []laravel.Package{namedStorePackage{name: "lists", store: store}, laraveldisposable.New()},
+	})
+	if err != nil {
+		t.Fatalf("laravel.New: %v", err)
+	}
+	t.Cleanup(func() { app.Close() })
+	return app, base
+}
+
+// configuredApp is buildApp with changes to the application's own configuration, such as its
+// default cache store.
+func configuredApp(t testing.TB, vars map[string]string, change func(cfg *config.Config)) (*laravel.App, string) {
+	t.Helper()
+	base := t.TempDir()
+	cfg := laraveltest.Config()
+	cfg.App.BasePath = base
+	change(cfg)
+	app, err := laravel.New(laravel.Options{
+		Config:   cfg,
+		Env:      config.NewEnv(vars),
+		Packages: []laravel.Package{laraveldisposable.New()},
 	})
 	if err != nil {
 		t.Fatalf("laravel.New: %v", err)
@@ -204,4 +232,123 @@ func FuzzIndisposableRule(f *testing.F) {
 			}
 		}
 	})
+}
+
+// pausingStore is an in-memory store whose first Put waits until it is released.
+type pausingStore struct {
+	cache.Store
+	entered chan struct{} // closed when the first Put has started
+	release chan struct{} // closed to let the first Put return
+	calls   atomic.Int32
+}
+
+func (s *pausingStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if s.calls.Add(1) == 1 {
+		close(s.entered)
+		<-s.release
+	}
+	return s.Store.Put(ctx, key, value, ttl)
+}
+
+// An update that loses the lock while it saves, after the check before the save, does not leave
+// its list in the cache over a newer save: the cached list is removed, so the next check reads
+// the storage file, which holds the latest save. The lock itself does not order the two saves.
+func TestUpdateCommandLosesTheLockWhileItSaves(t *testing.T) {
+	store := &pausingStore{Store: cache.NewMemoryStore(), entered: make(chan struct{}), release: make(chan struct{})}
+	path := filepath.Join(t.TempDir(), "domains.json")
+	if err := os.WriteFile(path, []byte(`["keep.example"]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	firstList, secondList := listServer(t, `["first.example"]`), listServer(t, `["second.example"]`)
+	shared := map[string]string{"DISPOSABLE_STORAGE": path}
+	first, _ := namedApp(t, store, mergedVars(shared, map[string]string{"DISPOSABLE_SOURCES": firstList.URL}))
+	second, _ := namedApp(t, store, mergedVars(shared, map[string]string{"DISPOSABLE_SOURCES": secondList.URL}))
+
+	type outcome struct {
+		output string
+		code   int
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		output, code := runCommand(t, first, "disposable:update")
+		done <- outcome{output: output, code: code}
+	}()
+	select {
+	case <-store.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first update never reached the cache")
+	}
+
+	// Another process takes the lock and frees it again, and its update runs to the end.
+	ctx := scoped(second)
+	other := cache.Use("lists").Lock(updateLock, time.Minute)
+	if err := other.ForceRelease(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := other.Acquire(ctx); err != nil || !ok {
+		t.Fatalf("taking the lock as another owner: %v", err)
+	}
+	if _, err := other.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if output, code := runCommand(t, second, "disposable:update"); code != 0 {
+		t.Fatalf("the second update exited %d: %s", code, output)
+	}
+
+	close(store.release)
+	got := <-done
+	if got.code != 1 || !strings.Contains(got.output, "lost while it saved") || strings.Contains(got.output, successLine) {
+		t.Fatalf("the first update exited %d: %s", got.code, got.output)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != `["second.example"]` {
+		t.Errorf("the storage file holds %s (%v), want the newer save", data, err)
+	}
+	prefix := config.From(ctx).Cache.Prefix
+	if raw, err := cache.Use("lists").Resolve(ctx).Store().Get(ctx, prefix+disposable.DefaultCacheKey); err != nil || raw != nil {
+		t.Errorf("the cache holds %q (%v), want nothing: it may hold a list older than the file", raw, err)
+	}
+}
+
+// The discard store acquires a lock and never owns it. The update runs without one and saves
+// the list: the store keeps nothing, so there is nothing to order.
+func TestUpdateCommandOnTheDiscardStore(t *testing.T) {
+	server := listServer(t, `["fresh.example"]`)
+	app, base := configuredApp(t, map[string]string{"DISPOSABLE_SOURCES": server.URL}, func(cfg *config.Config) { cfg.Cache.Store = "discard" })
+	output, code := runCommand(t, app, "disposable:update")
+	if code != 0 || !strings.Contains(output, successLine) {
+		t.Fatalf("disposable:update exited %d: %s", code, output)
+	}
+	if data, err := os.ReadFile(filepath.Join(base, "storage", "framework", "disposable_domains.json")); err != nil || string(data) != `["fresh.example"]` {
+		t.Errorf("the storage file holds %s (%v), want the saved list", data, err)
+	}
+}
+
+// A failover store cannot hold the list: the update refuses it before fetching anything, and a
+// check reports it and reads the storage file.
+func TestFailoverStoreIsRefused(t *testing.T) {
+	vars := map[string]string{"DISPOSABLE_SOURCES": listServer(t, `["fresh.example"]`).URL}
+	app, base := configuredApp(t, vars, func(cfg *config.Config) {
+		cfg.Cache.Store = "failover"
+		cfg.Cache.FailoverStores = []string{"memory", "discard"}
+	})
+	path := storageFile(t, base, `["keep.example"]`)
+	output, code := runCommand(t, app, "disposable:update")
+	if code != 1 || !strings.Contains(output, "failover store") || strings.Contains(output, successLine) {
+		t.Fatalf("disposable:update exited %d: %s", code, output)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != `["keep.example"]` {
+		t.Errorf("the storage file holds %s (%v), want the previous list", data, err)
+	}
+	ctx := scoped(app)
+	if !laraveldisposable.From(ctx).IsDisposable(ctx, "x@keep.example") {
+		t.Error("the storage file is not read when the cache is refused")
+	}
+}
+
+// The lock and the list share the store's namespace, so the key of the list cannot be the
+// lock's name.
+func TestReservedCacheKeyIsRefused(t *testing.T) {
+	if _, _, err := buildApp(t, map[string]string{"DISPOSABLE_CACHE_KEY": updateLock}); err == nil || !strings.Contains(err.Error(), "reserved for the update lock") {
+		t.Fatalf("an application with the lock's name as cache key starts with %v, want an error", err)
+	}
 }

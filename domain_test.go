@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,13 +155,13 @@ func newDomain(t *testing.T, entries []string, whitelist ...string) *Domains {
 
 // listedBy reports whether one of the keys a domain is matched by is in a list of entries.
 func listedBy(entries []string, domain string) bool {
-	return newSnapshot(entries, nil).matches(candidateKeys(domain), false)
+	return newSnapshot(entries, nil).matches(candidateKeys(domain), nil, false)
 }
 
 // emailDomain, candidateKeys and entryKeys take whatever an application receives. Fuzz them so
 // no input panics, every key is free of upper-case ASCII letters, a valid name gets the ASCII
-// form the standard UTS #46 lookup profile gives it, and a list holding the domain, as written
-// or as PHP lower-cased it, always matches it.
+// form the standard UTS #46 lookup profile gives it, a list holding the domain as written
+// always matches it, and two spellings share a key only when they are one identity.
 func FuzzEmailDomain(f *testing.F) {
 	for _, seed := range []string{`"a@b"@yopmail.com`, "user@ＹＯＰＭＡＩＬ.com", "user@yopmail。com", "user@скала-уфмс.рф", "example@gmail.com", "", "@", "a@", "@@", "a@b@c", "x@0", "x@example.com..", "x@[1.2.3.4]", "x@ï", "x@İ", "x@ﾝ", "x@i̇", "x@ß", "x@ﬁ", "x@\x00"} {
 		f.Add(seed)
@@ -169,6 +170,9 @@ func FuzzEmailDomain(f *testing.F) {
 	// three-byte replacement character, and U+023A a three-byte letter.
 	f.Add("x@" + strings.Repeat("\xb7", 127))
 	f.Add("x@" + strings.Repeat("\u023a", 120))
+	// A rejected name whose lower-case text is a valid name of its own.
+	f.Add("x@" + strings.Repeat("İ", 60) + ".example")
+	f.Add("x@bad_.İ.example")
 	f.Fuzz(func(t *testing.T, email string) {
 		if len(email) > MaxEmailBytes {
 			t.Skip() // The checks answer false without reading it.
@@ -198,12 +202,24 @@ func FuzzEmailDomain(f *testing.F) {
 				t.Fatalf("normalizeDomain(%q) = %q; UTS #46 lookup gives %q", domain, ascii, reference)
 			}
 		}
-		// A list holding the domain as written always matches it, as long as it has a key. So
-		// does one holding the text of its key: a valid name's ASCII form, or a fallback key's.
-		if len(keys) > 0 && (!listedBy([]string{domain}, domain) || !listedBy([]string{strings.TrimPrefix(keys[0], fallbackPrefix)}, domain)) {
+		// A list holding the domain as written always matches it, as long as it has a key.
+		if len(keys) > 0 && !listedBy([]string{domain}, domain) {
 			t.Fatalf("the domain %q of %q does not match a list holding that very domain", domain, email)
 		}
-		// A list holding its lower-case text matches the domain only when both spell one name.
+		// Two spellings share a key only when they are one identity: a valid name's ASCII form
+		// matches the name, and a rejected name's lower-case text matches it only when that
+		// text is rejected as well. Where the lower-case text is a valid name of its own, it
+		// never does: sixty U+0130 are not sixty "i".
+		if len(keys) > 0 && !strings.HasPrefix(keys[0], fallbackPrefix) && !listedBy([]string{keys[0]}, domain) {
+			t.Fatalf("the ASCII form %q does not match a list holding the name %q", keys[0], domain)
+		}
+		if len(keys) > 0 && strings.HasPrefix(keys[0], fallbackPrefix) {
+			lower := strings.TrimPrefix(keys[0], fallbackPrefix)
+			if other := candidateKeys(lower); !slices.Equal(other, keys) && listedBy([]string{lower}, domain) {
+				t.Fatalf("the rejected name %q matches a list holding %q, which has the key %q", domain, lower, other)
+			}
+		}
+		// A list holding its lower-case text matches a valid name only when both spell it.
 		if ascii, valid := normalizeDomain(domain); valid {
 			lower := strings.ToLower(domain)
 			if keys := candidateKeys(lower); len(keys) > 0 && keys[0] == ascii && !listedBy([]string{lower}, domain) {
