@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-08
+
 ### Added
 
 - The coverage matrix of propaganistas/laravel-disposable-email 3.0.1, with the ability ids the Rust port owns.

@@ -11,7 +11,7 @@ slug = "go-disposable-domains"
 language = "go"
 kind = "port"
 description = "Go port of propaganistas/laravel-disposable-email: a validation rule for Laravel for Go that rejects disposable email domains, with a bundled domain list, an update command, a whitelist, subdomain matching and MX inspection. Community package, not affiliated with Laravel."
-status = "pre-release"          # pre-release until the first release, then alpha | beta | stable
+status = "alpha"               # pre-release until the first release, then alpha | beta | stable
 laravel = true
 maintenance = "active"          # active | maintenance | unmaintained
 security_sensitive = true     # form input drives opt-in DNS lookups and a remote response becomes validation policy
@@ -19,7 +19,7 @@ trust_line = false              # the maintainers' decision; shows the trust lin
 used_in_bowerbird = false       # true only when Bowerbird runs it
 
 [readme]
-listed = false                  # true once the package's listing on oss.bowerbird.si is approved; the site lists only packages with true
+listed = true                   # true once the package's listing on oss.bowerbird.si is approved; the site lists only packages with true
 scorecard_badge = false         # true once an OpenSSF Scorecard report is published
 
 [ci]
