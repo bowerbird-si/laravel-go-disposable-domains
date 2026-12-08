@@ -244,17 +244,30 @@ func FuzzIndisposableRule(f *testing.F) {
 // pausingStore is an in-memory store whose first Put waits until it is released.
 type pausingStore struct {
 	cache.Store
-	entered chan struct{} // closed when the first Put has started
-	release chan struct{} // closed to let the first Put return
-	calls   atomic.Int32
+	entered      chan struct{} // closed when the first Put has started
+	release      chan struct{} // closed to let the first Put return
+	calls        atomic.Int32
+	failAfterPut atomic.Bool // the first Put stores the list and then reports a failure
+	getFails     atomic.Bool // every read fails
 }
 
 func (s *pausingStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	if s.calls.Add(1) == 1 {
 		close(s.entered)
 		<-s.release
+		if s.failAfterPut.Load() {
+			_ = s.Store.Put(ctx, key, value, ttl)
+			return errors.New("the write's outcome is not known")
+		}
 	}
 	return s.Store.Put(ctx, key, value, ttl)
+}
+
+func (s *pausingStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.getFails.Load() {
+		return nil, errors.New("the cache is away")
+	}
+	return s.Store.Get(ctx, key)
 }
 
 // An update that loses the lock while it saves, after the check before the save, does not leave
@@ -483,5 +496,152 @@ func TestUpdateCommandTreatsAFailedOwnerReadAfterTheSaveAsLost(t *testing.T) {
 	}
 	if laraveldisposable.From(ctx).IsDisposable(ctx, "x@first.example") || !laraveldisposable.From(ctx).IsDisposable(ctx, "x@second.example") {
 		t.Error("the first update's service does not read the storage file again")
+	}
+}
+
+// overlap runs two updates over one store and one storage file: the first pauses inside its
+// cache write, the lock is handed over and the second runs to the end while before runs, then
+// the first is released. It returns the first application and the first update's outcome.
+func overlap(t *testing.T, store cache.Store, pause *pausingStore, before func(second *laravel.App)) (*laravel.App, string, int) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "domains.json")
+	if err := os.WriteFile(path, []byte(`["keep.example"]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	firstList, secondList := listServer(t, `["first.example"]`), listServer(t, `["second.example"]`)
+	shared := map[string]string{"DISPOSABLE_STORAGE": path}
+	first, _ := namedApp(t, store, mergedVars(shared, map[string]string{"DISPOSABLE_SOURCES": firstList.URL}))
+	second, _ := namedApp(t, store, mergedVars(shared, map[string]string{"DISPOSABLE_SOURCES": secondList.URL}))
+	done := make(chan struct {
+		output string
+		code   int
+	}, 1)
+	go func() {
+		output, code := runCommand(t, first, "disposable:update")
+		done <- struct {
+			output string
+			code   int
+		}{output, code}
+	}()
+	select {
+	case <-pause.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first update never reached the cache")
+	}
+	// Another process takes the lock and frees it again, so the second update can run.
+	ctxSecond := scoped(second)
+	other := cache.Use("lists").Lock(updateLock, time.Minute)
+	if err := other.ForceRelease(ctxSecond); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Release(ctxSecond); err != nil {
+		t.Fatal(err)
+	}
+	if output, code := runCommand(t, second, "disposable:update"); code != 0 {
+		t.Fatalf("the second update exited %d: %s", code, output)
+	}
+	if before != nil {
+		before(second)
+	}
+	close(pause.release)
+	got := <-done
+	return first, got.output, got.code
+}
+
+// storedList reads what memory holds under the cache key, without going through the store the
+// service was given.
+func storedList(t *testing.T, ctx context.Context, memory cache.Store) []byte {
+	t.Helper()
+	raw, err := memory.Get(ctx, config.From(ctx).Cache.Prefix+disposable.DefaultCacheKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// A cache write that stored the list and then reported a failure is a publication like any
+// other: an update that has lost its lock by then removes the cached list and reads the storage
+// file again.
+func TestUpdateCommandRemovesACachedListWhoseWriteReportedAFailure(t *testing.T) {
+	memory := cache.NewMemoryStore()
+	pause := &pausingStore{Store: memory, entered: make(chan struct{}), release: make(chan struct{})}
+	pause.failAfterPut.Store(true)
+	first, output, code := overlap(t, pause, pause, nil)
+	if code != 1 || !strings.Contains(output, "lost while it saved") || strings.Contains(output, successLine) {
+		t.Fatalf("the first update exited %d: %s", code, output)
+	}
+	ctx := scoped(first)
+	if raw := storedList(t, ctx, memory); raw != nil {
+		t.Errorf("the cache holds %q, want nothing: it may hold a list older than the file", raw)
+	}
+	if laraveldisposable.From(ctx).IsDisposable(ctx, "x@first.example") || !laraveldisposable.From(ctx).IsDisposable(ctx, "x@second.example") {
+		t.Error("the first update's service does not read the storage file again")
+	}
+}
+
+// The recovery reads the storage file even while the cache cannot be read.
+func TestUpdateCommandRecoversWhileTheCacheCannotBeRead(t *testing.T) {
+	memory := cache.NewMemoryStore()
+	pause := &pausingStore{Store: memory, entered: make(chan struct{}), release: make(chan struct{})}
+	store := &ownerErrorsStore{Store: pause}
+	first, output, code := overlap(t, store, pause, func(*laravel.App) {
+		store.failNext.Store(true)
+		pause.getFails.Store(true)
+	})
+	if code != 1 || !strings.Contains(output, "could not be checked after the save") || strings.Contains(output, successLine) {
+		t.Fatalf("the first update exited %d: %s", code, output)
+	}
+	ctx := scoped(first)
+	if raw := storedList(t, ctx, memory); raw != nil {
+		t.Errorf("the cache holds %q, want nothing", raw)
+	}
+	if laraveldisposable.From(ctx).IsDisposable(ctx, "x@first.example") || !laraveldisposable.From(ctx).IsDisposable(ctx, "x@second.example") {
+		t.Error("the first update's service does not read the storage file again")
+	}
+}
+
+// loudStore is an in-memory store whose lock operations can fail with a diagnostic that repeats
+// what they were given.
+type loudStore struct {
+	cache.Store
+	failAcquire atomic.Bool
+	failOwner   atomic.Bool
+}
+
+func (s *loudStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	if s.failAcquire.Load() {
+		return false, fmt.Errorf("acquiring %s for %s: S3CRET-store", name, owner)
+	}
+	return s.Store.AcquireLock(ctx, name, owner, ttl)
+}
+
+func (s *loudStore) LockOwner(ctx context.Context, name string) (string, error) {
+	if s.failOwner.Load() {
+		return "", fmt.Errorf("reading the owner of %s: S3CRET-store", name)
+	}
+	return s.Store.LockOwner(ctx, name)
+}
+
+// No text of a cache store's error reaches the console: it can repeat the store's configuration
+// or a lock's owner.
+func TestUpdateCommandPrintsNoStoreDiagnostics(t *testing.T) {
+	server := listServer(t, `["fresh.example"]`)
+	for name, fail := range map[string]func(store *loudStore){
+		"acquisition":    func(store *loudStore) { store.failAcquire.Store(true) },
+		"the owner read": func(store *loudStore) { store.failOwner.Store(true) },
+	} {
+		store := &loudStore{Store: cache.NewMemoryStore()}
+		fail(store)
+		app, _ := namedApp(t, store, map[string]string{"DISPOSABLE_SOURCES": server.URL})
+		output, code := runCommand(t, app, "disposable:update")
+		if code != 1 {
+			t.Errorf("%s: disposable:update exited %d: %s", name, code, output)
+		}
+		if strings.Contains(output, "S3CRET-store") {
+			t.Errorf("%s: the output repeats the store's diagnostic: %s", name, output)
+		}
+		if !strings.Contains(output, "The cache store did not answer.") {
+			t.Errorf("%s: the output does not name the problem: %s", name, output)
+		}
 	}
 }

@@ -206,17 +206,17 @@ func bounded(data []byte, maxBytes int64) ([]byte, error) {
 }
 
 // fetchError is every error the fetch path returns. It holds a sentinel for errors.Is, a text
-// that never repeats a source, and six answers about the cause. The cause itself is not kept,
-// so no formatter, errors.As or walk of the error tree can reach it.
+// that never repeats a source, four answers about the cause and the other package sentinels the
+// cause carried. The cause itself is not kept, so no formatter, errors.As or walk of the error
+// tree can reach it.
 type fetchError struct {
-	sentinel    error
-	text        string
-	timedOut    bool
-	canceled    bool
-	notExist    bool
-	permission  bool
-	tooLarge    bool
-	unsupported bool
+	sentinel   error
+	text       string
+	timedOut   bool
+	canceled   bool
+	notExist   bool
+	permission bool
+	also       []error // package sentinels of the cause apart from the sentinel
 }
 
 // Error is the sentinel's text, then what happened. Neither part repeats a source.
@@ -229,7 +229,8 @@ func newFetchError(sentinel error, cause error, format string, args ...any) *fet
 	return e
 }
 
-// absorb keeps the classifications that err carries anywhere in its tree.
+// absorb keeps the classifications and the package sentinels that err carries anywhere in its
+// tree, joined errors and wrappers included.
 func (e *fetchError) absorb(err error) {
 	if err == nil {
 		return
@@ -238,14 +239,18 @@ func (e *fetchError) absorb(err error) {
 	e.canceled = e.canceled || errors.Is(err, context.Canceled)
 	e.notExist = e.notExist || errors.Is(err, fs.ErrNotExist)
 	e.permission = e.permission || errors.Is(err, fs.ErrPermission)
-	e.tooLarge = e.tooLarge || errors.Is(err, ErrTooLarge)
-	e.unsupported = e.unsupported || errors.Is(err, ErrUnsupportedSource)
+	for _, sentinel := range []error{ErrFetch, ErrTooLarge, ErrUnsupportedSource} {
+		if sentinel != e.sentinel && errors.Is(err, sentinel) && !slices.Contains(e.also, sentinel) {
+			e.also = append(e.also, sentinel)
+		}
+	}
 }
 
 // Unwrap returns the sentinel only: the cause stays out of the error tree.
 func (e *fetchError) Unwrap() error { return e.sentinel }
 
-// Is answers for the causes and the package sentinels the error remembers, and for nothing else.
+// Is answers for the causes and the other package sentinels the error remembers, and for
+// nothing else.
 func (e *fetchError) Is(target error) bool {
 	switch target {
 	case context.DeadlineExceeded:
@@ -256,15 +261,11 @@ func (e *fetchError) Is(target error) bool {
 		return e.notExist
 	case fs.ErrPermission:
 		return e.permission
-	case ErrTooLarge:
-		return e.tooLarge
-	case ErrUnsupportedSource:
-		return e.unsupported
 	}
-	return false
+	return slices.Contains(e.also, target)
 }
 
-// walk visits err and everything below it, through Unwrap.
+// walk visits err and everything below it once, through Unwrap.
 func walk(err error, visit func(error)) {
 	if err == nil {
 		return
@@ -280,12 +281,13 @@ func walk(err error, visit func(error)) {
 	}
 }
 
-// isTimeout reports whether any error in err's tree is a network error that timed out.
+// isTimeout reports whether any error in err's tree is a network error that timed out. Each
+// node is read once: an error that only offers a network error through As, and not as its
+// cause, is not unwound further.
 func isTimeout(err error) bool {
 	timedOut := false
 	walk(err, func(node error) {
-		var netErr net.Error
-		if errors.As(node, &netErr) && netErr.Timeout() {
+		if netErr, ok := node.(net.Error); ok && netErr.Timeout() {
 			timedOut = true
 		}
 	})

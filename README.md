@@ -259,7 +259,7 @@ inspection and the framework-free package.
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-105 tests · 105 PHP fixtures · 6 fuzz targets (counted by `kit readme`)
+111 tests · 105 PHP fixtures · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

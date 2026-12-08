@@ -1,10 +1,8 @@
 package disposable
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -17,8 +15,8 @@ const MaxListBytes = 8 << 20
 // json_decode($data, true) in DefaultFetcher::handle and DisposableDomains::getFromStorage, which
 // checked less: any JSON array was accepted. Parse does not bound the size of data; the
 // package's own reads, of a source, the storage file and the cache, cap it at MaxListBytes first.
-// Data that is not UTF-8, or that escapes an unpaired surrogate, is refused as PHP's json_decode
-// refused it: Go's decoder would put U+FFFD in the entry without a word.
+// Data that is not UTF-8, or that escapes a surrogate without its pair, is refused as PHP's
+// json_decode refused it: Go's decoder would put U+FFFD in the entry without a word.
 func Parse(data []byte) ([]string, error) {
 	if !utf8.Valid(data) {
 		return nil, fmt.Errorf("%w: not valid UTF-8", ErrInvalidList)
@@ -27,14 +25,70 @@ func Parse(data []byte) ([]string, error) {
 	if err := json.Unmarshal(data, &domains); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidList, err)
 	}
-	if !bytes.ContainsRune(data, utf8.RuneError) {
-		for i, domain := range domains {
-			if strings.ContainsRune(domain, utf8.RuneError) {
-				return nil, fmt.Errorf("%w: entry %d escapes an unpaired surrogate", ErrInvalidList, i)
+	if hasUnpairedSurrogate(data) {
+		return nil, fmt.Errorf("%w: an escaped surrogate has no pair", ErrInvalidList)
+	}
+	return checkEntries(domains)
+}
+
+// hasUnpairedSurrogate reports whether data, JSON the decoder accepted, escapes a UTF-16
+// surrogate that has no pair. It reads the escapes as written, so an escaped U+FFFD, a paired
+// surrogate and a backslash before "ud800" all pass.
+func hasUnpairedSurrogate(data []byte) bool {
+	inString := false
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; {
+		case !inString:
+			inString = c == '"'
+		case c == '"':
+			inString = false
+		case c != '\\':
+		case i+1 < len(data) && data[i+1] != 'u':
+			i++ // another escaped character
+		default:
+			unit, ok := hex4(data[i+2:])
+			if !ok {
+				return false
+			}
+			i += 5
+			switch {
+			case unit >= 0xDC00 && unit <= 0xDFFF:
+				return true // a low surrogate alone
+			case unit >= 0xD800 && unit <= 0xDBFF:
+				if len(data) < i+7 || data[i+1] != '\\' || data[i+2] != 'u' {
+					return true
+				}
+				low, ok := hex4(data[i+3:])
+				if !ok || low < 0xDC00 || low > 0xDFFF {
+					return true
+				}
+				i += 6
 			}
 		}
 	}
-	return checkEntries(domains)
+	return false
+}
+
+// hex4 reads four hexadecimal digits as one UTF-16 code unit.
+func hex4(data []byte) (uint16, bool) {
+	if len(data) < 4 {
+		return 0, false
+	}
+	var unit uint16
+	for _, c := range data[:4] {
+		unit <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			unit |= uint16(c - '0')
+		case c >= 'a' && c <= 'f':
+			unit |= uint16(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			unit |= uint16(c-'A') + 10
+		default:
+			return 0, false
+		}
+	}
+	return unit, true
 }
 
 // parseBounded is Parse for data of unknown size: a list over MaxListBytes is rejected before it

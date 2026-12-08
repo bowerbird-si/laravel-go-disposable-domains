@@ -57,3 +57,56 @@ func TestMXRecordOrderDoesNotChangeTheVerdict(t *testing.T) {
 		}
 	}
 }
+
+// The scanner reads the escapes as written: an escaped U+FFFD, a paired surrogate and a
+// backslash before "ud800" are fine, and a surrogate without its pair is not, wherever it is.
+func TestParseReadsEscapesAsWritten(t *testing.T) {
+	for name, tt := range map[string]struct {
+		data  string
+		valid bool
+	}{
+		"escaped U+FFFD":                   {`["\ufffd.example"]`, true},
+		"paired surrogates":                {`["\ud83d\ude00.example"]`, true},
+		"a backslash before ud800":         {`["\\ud800.example"]`, true},
+		"escaped U+FFFD beside a lone one": {`["\ufffd.example","\ud800.example"]`, false},
+		"high surrogate then a character":  {`["\ud800A.example"]`, false},
+	} {
+		if _, err := Parse([]byte(tt.data)); (err == nil) != tt.valid {
+			t.Errorf("%s: Parse = %v, valid %v", name, err, tt.valid)
+		}
+	}
+}
+
+// countingError counts how often it is unwound.
+type countingError struct {
+	err     error
+	unwraps *int
+}
+
+func (c countingError) Error() string { return c.err.Error() }
+
+func (c countingError) Unwrap() error {
+	*c.unwraps++
+	return c.err
+}
+
+// A long chain of wrappers is read a constant number of times, not once per wrapper.
+func TestFetchErrorWorkIsLinearInTheWrappers(t *testing.T) {
+	unwraps := 0
+	var chain error = &net.DNSError{Err: "connection refused", Name: "lists.example"}
+	for range 128 {
+		chain = countingError{err: chain, unwraps: &unwraps}
+	}
+	d, err := New(WithFetcher(FetcherFunc(func(context.Context, string) ([]byte, error) { return nil, chain })))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unwraps = 0
+	if _, err := d.Fetch(context.Background()); err == nil {
+		t.Fatal("Fetch succeeded")
+	}
+	// A handful of passes over the chain, one per classification, is linear work.
+	if unwraps > 16*128 {
+		t.Fatalf("reading a chain of 128 wrappers took %d unwraps", unwraps)
+	}
+}

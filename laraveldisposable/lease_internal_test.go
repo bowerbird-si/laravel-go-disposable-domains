@@ -97,13 +97,16 @@ func listServer(t *testing.T) *httptest.Server {
 	return server
 }
 
-// slowReleaseStore frees the lock and answers only after a while.
+// slowReleaseStore frees the lock and answers only after a while. It hands on the context it
+// was given.
 type slowReleaseStore struct {
 	cache.Store
 	delay time.Duration
+	seen  chan context.Context
 }
 
 func (s *slowReleaseStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
+	s.seen <- ctx
 	ok, err := s.Store.ReleaseLock(ctx, name, owner)
 	time.Sleep(s.delay)
 	return ok, err
@@ -124,7 +127,7 @@ func (s *hungReleaseStore) ReleaseLock(context.Context, string, string) (bool, e
 // lock again and leave it held when the command has ended.
 func TestCommandEndsWithTheLockReleased(t *testing.T) {
 	shortenLock(t, 60*time.Millisecond, 5*time.Millisecond)
-	store := &slowReleaseStore{Store: cache.NewMemoryStore(), delay: 150 * time.Millisecond}
+	store := &slowReleaseStore{Store: cache.NewMemoryStore(), delay: 150 * time.Millisecond, seen: make(chan context.Context, 1)}
 	app, ctx := updateApp(t, store)
 	out, err := runUpdate(ctx, app)
 	if err != nil {
@@ -132,6 +135,12 @@ func TestCommandEndsWithTheLockReleased(t *testing.T) {
 	}
 	if locked, err := cache.Use("lists").Lock(updateLockName, time.Minute).IsLocked(ctx); err != nil || locked {
 		t.Fatalf("the lock is still held after the command: locked %v, %v", locked, err)
+	}
+	// The store's release got a context that ends, so a store that honours it cannot hang.
+	if given := <-store.seen; given.Done() == nil {
+		t.Fatal("the release reached the store without a deadline")
+	} else if _, ok := given.Deadline(); !ok {
+		t.Fatal("the release reached the store without a deadline")
 	}
 }
 

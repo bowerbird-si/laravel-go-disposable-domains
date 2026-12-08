@@ -112,24 +112,51 @@ func (l *lease) renew(ctx context.Context) (stop func()) {
 }
 
 // release frees the lock once renewal has stopped. It is called after the command's output,
-// whatever the update's outcome was. The framework's release has no deadline, so the command
-// waits for it for cacheTimeout at most. A release that fails or does not answer is reported
-// without its text, which can repeat the lock's owner, and leaves the lock to expire.
+// whatever the update's outcome was. The store's release gets a context that ends after
+// cacheTimeout, and the command waits for the answer for as long: a store that ignores the
+// context leaves a goroutine behind, not a command that hangs. A release that fails or does not
+// answer is reported without its text, which can repeat the lock's owner, and leaves the lock
+// to expire.
 func (l *lease) release(ctx context.Context, out *console.Console) {
-	done := make(chan error, 1)
-	go func() {
-		_, err := l.call(ctx, func(ctx context.Context) (bool, error) { return l.lock.Release(ctx) })
-		done <- err
-	}()
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(cacheTimeout):
-		err = errors.New("the store did not answer")
-	}
+	err := l.releaseLock(ctx)
 	if err != nil {
 		out.Warnf("The update lock was not released. It expires within %s.", updateLock)
 	}
+}
+
+// releaseLock asks the store to free this owner's lock, and returns an error when the store
+// fails or does not answer in time. The framework's own release strips the context of its
+// deadline, so the store is called directly.
+func (l *lease) releaseLock(ctx context.Context) error {
+	c, prefix, err := oneStore(ctx, l.store)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := cacheContext(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Store().ReleaseLock(ctx, prefix+updateLockName, l.lock.Owner())
+		done <- err
+	}()
+	select {
+	case err = <-done:
+		return err
+	case <-time.After(cacheTimeout):
+		return errors.New("the store did not answer")
+	}
+}
+
+// storeProblem names why an operation on the cache store failed, without the store's text,
+// which can repeat its configuration or a lock's owner.
+func storeProblem(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "The cache store did not answer in time."
+	case errors.Is(err, context.Canceled):
+		return "The operation was canceled."
+	}
+	return "The cache store did not answer."
 }
 
 // Run fetches the sources and saves the merged list, with the output of PHP's command. Over a
@@ -154,7 +181,7 @@ func (c *updateCommand) Run(ctx context.Context, out *console.Console) error {
 	}
 	acquired, err := current.call(ctx, current.lock.Acquire)
 	if err != nil {
-		out.Errorf("Could not lock the update: %v", err)
+		out.Errorf("Could not lock the update: %s", storeProblem(err))
 		return console.Exit(1)
 	}
 	if !acquired {
@@ -196,7 +223,7 @@ func (c *updateCommand) update(ctx context.Context, out *console.Console, curren
 	}
 	held, err := current.held(ctx)
 	if err != nil {
-		out.Errorf("The update lock could not be checked: %v. Nothing was saved.", err)
+		out.Errorf("The update lock could not be checked. %s Nothing was saved.", storeProblem(err))
 		return console.Exit(1)
 	}
 	if !held {
@@ -204,22 +231,22 @@ func (c *updateCommand) update(ctx context.Context, out *console.Console, curren
 		return console.Exit(1)
 	}
 	out.Line("Saving response to storage...")
-	err = c.domains.SaveToStorage(ctx, entries)
-	switch {
-	case err == nil:
-	case errors.Is(err, disposable.ErrCacheWrite):
-		out.Errorf("The list is saved in %s, but the cache was not updated: %v", c.domains.StoragePath(), err)
-		return console.Exit(1)
-	default:
-		out.Errorf("Could not write to storage (%s)! %v", c.domains.StoragePath(), err)
+	saved := c.domains.SaveToStorage(ctx, entries)
+	if saved != nil && !errors.Is(saved, disposable.ErrCacheWrite) {
+		out.Errorf("Could not write to storage (%s)! %v", c.domains.StoragePath(), saved)
 		return console.Exit(1)
 	}
 	// The lock can change hands while the save runs, and the check before it does not cover
 	// that. An update that cannot show it still holds the lock treats its publication as
-	// failed: the cache may hold a list older than the file.
-	held, err = current.held(ctx)
-	if err != nil || !held {
-		return c.unpublished(ctx, out, err)
+	// failed: the cache may hold a list older than the file, also when the cache write failed
+	// after it stored the list.
+	held, cause := current.held(ctx)
+	if cause != nil || !held {
+		return c.unpublished(ctx, out, cause)
+	}
+	if saved != nil {
+		out.Errorf("The list is saved in %s, but the cache was not updated: %s", c.domains.StoragePath(), storeProblem(saved))
+		return console.Exit(1)
 	}
 	out.Success("Disposable domains list updated successfully.")
 	out.Verbosef("Saved %d domains to %s.", len(entries), c.domains.StoragePath())
@@ -228,18 +255,18 @@ func (c *updateCommand) update(ctx context.Context, out *console.Console, curren
 
 // unpublished undoes what it can after a save whose lock was lost or could not be checked: the
 // cached list is removed, so the next check in every process reads the storage file, and the
-// list in use here is loaded again from it.
+// list in use here is loaded again from that file, without reading the cache.
 func (c *updateCommand) unpublished(ctx context.Context, out *console.Console, cause error) error {
 	if cause != nil {
-		out.Errorf("The update lock could not be checked after the save: %v. Another update may have run.", cause)
+		out.Errorf("The update lock could not be checked after the save. %s Another update may have run.", storeProblem(cause))
 	} else {
 		out.Error("The lock on the update was lost while it saved: another update may have run.")
 	}
 	if forgotten := c.domains.FlushCache(ctx); forgotten != nil {
-		out.Errorf("The cached list could not be removed: %v. Run the update again, from one scheduler.", forgotten)
+		out.Errorf("The cached list could not be removed. %s Run the update again, from one scheduler.", storeProblem(forgotten))
 	} else {
-		if err := c.domains.Bootstrap(ctx); err != nil {
-			out.Errorf("The list in use could not be loaded again: %v. Run the update again, from one scheduler.", err)
+		if err := c.domains.ReloadFromStorage(ctx); err != nil {
+			out.Errorf("The list in use could not be loaded again. %s Run the update again, from one scheduler.", storeProblem(err))
 		}
 		out.Error("The cached list was removed, so the next check reads the storage file. Run updates from one scheduler.")
 	}

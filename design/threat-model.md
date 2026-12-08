@@ -111,7 +111,8 @@ disabled (`DISPOSABLE_CACHE_ENABLED=false`): the list then comes from the storag
    and `NewDefaultFetcher` return an error, so the application does not start with a silent default.
    A cache store that does not exist, or a failover store, is found when first used and reported
    by name: the framework's panic over it is not repeated, because its text can hold the store's
-   configuration. A release that fails is reported the same way, without its text.
+   configuration. No other text of a cache store reaches the console either: each failed lock or
+   cache operation is reported by its kind, timed out, canceled or unanswered.
 
 ## Where it fails open, on purpose
 

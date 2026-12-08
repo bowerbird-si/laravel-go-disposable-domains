@@ -49,3 +49,34 @@ func TestJoinedErrorsKeepTimeoutsAndSentinels(t *testing.T) {
 		})
 	}
 }
+
+// Two of the default fetcher's own errors, joined, keep both sentinels, whichever comes first.
+func TestJoinedDefaultErrorsKeepBothSentinels(t *testing.T) {
+	defaultFetcher, err := disposable.NewDefaultFetcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unsupported := defaultFetcher.Fetch(context.Background(), "")
+	_, missing := defaultFetcher.Fetch(context.Background(), filepath.Join(t.TempDir(), "missing.json"))
+	for name, cause := range map[string]error{
+		"unsupported source first": errors.Join(unsupported, missing),
+		"missing file first":       errors.Join(missing, unsupported),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fetcher := disposable.FetcherFunc(func(context.Context, string) ([]byte, error) { return nil, cause })
+			d, err := disposable.New(disposable.WithFetcher(fetcher))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = d.Fetch(context.Background())
+			if err == nil {
+				t.Fatal("Fetch succeeded")
+			}
+			for _, classification := range []error{disposable.ErrFetch, disposable.ErrUnsupportedSource, fs.ErrNotExist} {
+				if !errors.Is(err, classification) {
+					t.Errorf("errors.Is(err, %v) is false for %v", classification, err)
+				}
+			}
+		})
+	}
+}
