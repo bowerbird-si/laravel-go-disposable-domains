@@ -197,14 +197,15 @@ func cacheContext(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 // oneStore resolves the cache store named name, "" or "default" being the application's own,
-// and returns it with its prefix. A store that cannot be resolved is an error instead of the
-// panic the cache raises. A failover store is an error too: it writes to the first store that
+// and returns it with its prefix. A store that cannot be resolved is an error that names the
+// store instead of the panic the cache raises, whose text repeats the store's configuration. A
+// failover store is an error too: it writes to the first store that
 // answers and later reads from the first that answers, so after a failback it can serve a list
 // older than the storage file.
 func oneStore(ctx context.Context, name string) (c *cache.Cache, prefix string, err error) {
 	defer func() {
 		if failed := recover(); failed != nil {
-			c, prefix, err = nil, "", fmt.Errorf("laraveldisposable: cannot resolve the cache store %q: %v", cmp.Or(name, "default"), failed)
+			c, prefix, err = nil, "", fmt.Errorf("laraveldisposable: cannot resolve the cache store %q", cmp.Or(name, "default"))
 		}
 	}()
 	if name != "" && name != "default" {

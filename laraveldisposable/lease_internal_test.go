@@ -2,12 +2,17 @@ package laraveldisposable
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/cache"
+	"go.laravel.com/config"
+	"go.laravel.com/console"
 	"go.laravel.com/laraveltest"
 )
 
@@ -42,6 +47,118 @@ func acquire(t *testing.T, ctx context.Context) *lease {
 	return current
 }
 
+// storePackage registers a cache store under a name.
+type storePackage struct {
+	name  string
+	store cache.Store
+}
+
+func (p storePackage) Register(app *laravel.Registrar) error {
+	app.CacheStore(p.name, p.store)
+	return nil
+}
+
+// updateApp builds an application that publishes its list to the named store.
+func updateApp(t *testing.T, store cache.Store) (*laravel.App, context.Context) {
+	t.Helper()
+	base := t.TempDir()
+	cfg := laraveltest.Config()
+	cfg.App.BasePath = base
+	app, err := laravel.New(laravel.Options{
+		Config: cfg,
+		Env: config.NewEnv(map[string]string{
+			"DISPOSABLE_CACHE_STORE": "lists",
+			"DISPOSABLE_STORAGE":     filepath.Join(base, "domains.json"),
+			"DISPOSABLE_SOURCES":     listServer(t).URL,
+		}),
+		Packages: []laravel.Package{storePackage{name: "lists", store: store}, &Package{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { app.Close() })
+	return app, app.Context(context.Background())
+}
+
+// runUpdate runs one disposable:update in the application of ctx.
+func runUpdate(ctx context.Context, app *laravel.App) (string, error) {
+	var out strings.Builder
+	err := app.Call(ctx, console.New(nil, &out, &out), "disposable:update")
+	return out.String(), err
+}
+
+// listServer serves a valid list.
+func listServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`["fresh.example"]`))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// slowReleaseStore frees the lock and answers only after a while.
+type slowReleaseStore struct {
+	cache.Store
+	delay time.Duration
+}
+
+func (s *slowReleaseStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
+	ok, err := s.Store.ReleaseLock(ctx, name, owner)
+	time.Sleep(s.delay)
+	return ok, err
+}
+
+// hungReleaseStore never answers a release until told to.
+type hungReleaseStore struct {
+	cache.Store
+	answer chan struct{}
+}
+
+func (s *hungReleaseStore) ReleaseLock(context.Context, string, string) (bool, error) {
+	<-s.answer
+	return false, nil
+}
+
+// Renewal stops before the lock is released. A renewal that ran after the release would take the
+// lock again and leave it held when the command has ended.
+func TestCommandEndsWithTheLockReleased(t *testing.T) {
+	shortenLock(t, 60*time.Millisecond, 5*time.Millisecond)
+	store := &slowReleaseStore{Store: cache.NewMemoryStore(), delay: 150 * time.Millisecond}
+	app, ctx := updateApp(t, store)
+	out, err := runUpdate(ctx, app)
+	if err != nil {
+		t.Fatalf("disposable:update: %v\n%s", err, out)
+	}
+	if locked, err := cache.Use("lists").Lock(updateLockName, time.Minute).IsLocked(ctx); err != nil || locked {
+		t.Fatalf("the lock is still held after the command: locked %v, %v", locked, err)
+	}
+}
+
+// The framework's release has no deadline. The command waits for it for a bounded time, then
+// ends with a warning and the update's outcome.
+func TestCommandEndsWhenTheReleaseNeverAnswers(t *testing.T) {
+	store := &hungReleaseStore{Store: cache.NewMemoryStore(), answer: make(chan struct{})}
+	defer close(store.answer)
+	app, ctx := updateApp(t, store)
+	done := make(chan string, 1)
+	go func() {
+		out, err := runUpdate(ctx, app)
+		if err != nil {
+			out += "\nerror: " + err.Error()
+		}
+		done <- out
+	}()
+	select {
+	case out := <-done:
+		if !strings.Contains(out, "Disposable domains list updated successfully.") || !strings.Contains(out, "update lock was not released") {
+			t.Errorf("the output lacks the success line or the warning: %s", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command did not end while the release hung")
+	}
+}
+
 // renew extends the lock while an update runs, well past the lock's lifetime. When another
 // owner takes the lock, the renewal gives up and the lease reports the lock lost.
 func TestLeaseRenewsTheLock(t *testing.T) {
@@ -73,13 +190,26 @@ func TestLeaseRenewsTheLock(t *testing.T) {
 	}
 }
 
-// A store that cannot be resolved is an error, not a panic: the framework panics on it.
+// A store that cannot be resolved is an error that names it, not the framework's panic.
 func TestLeaseReportsAnUnknownStore(t *testing.T) {
 	ctx := lockContext(t)
 	current := &lease{store: "no-such-store", lock: cache.Use("no-such-store").Lock(updateLockName, time.Minute)}
 	ok, err := current.call(ctx, current.lock.Acquire)
-	if ok || err == nil || !strings.Contains(err.Error(), `cannot resolve the cache store "no-such-store"`) {
-		t.Fatalf("acquiring on an unknown store = %v, %v, want an error naming the store", ok, err)
+	if ok || err == nil || err.Error() != `laraveldisposable: cannot resolve the cache store "no-such-store"` {
+		t.Fatalf("acquiring on an unknown store = %v, %v, want an error that names the store", ok, err)
+	}
+}
+
+// The text of a panic over a store is not repeated: it can hold the store's configuration.
+func TestStoreErrorsNameTheStoreOnly(t *testing.T) {
+	ctx := lockContext(t)
+	current := &lease{store: "lists", lock: (&cache.Cache{}).Lock(updateLockName, time.Minute)}
+	_, err := current.call(ctx, func(context.Context) (bool, error) { panic("S3CRET-marker") })
+	if err == nil || strings.Contains(err.Error(), "S3CRET-marker") || err.Error() != `laraveldisposable: cannot resolve the cache store "lists"` {
+		t.Fatalf("call = %v, want an error that names the store and nothing else", err)
+	}
+	if _, _, err := oneStore(ctx, "no-such-store"); err == nil || err.Error() != `laraveldisposable: cannot resolve the cache store "no-such-store"` {
+		t.Fatalf("oneStore = %v, want an error that names the store and nothing else", err)
 	}
 }
 

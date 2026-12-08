@@ -127,9 +127,10 @@ exits 1 with "Another disposable:update is already running." The lock lasts ten 
 while the update runs.
 
 The lock is a cooperation between updates, not a fence. An update that finds it lost before it saves
-saves nothing, and one that finds it lost after it saved removes the cached list, so the next check reads
-the storage file. The lock cannot order two updates that both reached their save: where the order of the
-lists matters, run the update from one scheduler. A process that dies leaves the lock to expire.
+saves nothing, and one that finds it lost, or no longer to be checked, after it saved removes the
+cached list and loads the storage file again, so every process reads the latest save. The lock cannot
+order two updates that both reached their save: where the order of the lists matters, run the update
+from one scheduler. A process that dies leaves the lock to expire.
 
 The lock comes from the cache store: a store that is not shared between processes, such as the memory
 store, stops two updates in one process only. On the discard store the update runs without a lock. A

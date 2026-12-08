@@ -94,18 +94,24 @@ disabled (`DISPOSABLE_CACHE_ENABLED=false`): the list then comes from the storag
 8. **Two updates publishing out of order.** Over a shared cache, `disposable:update` takes a lock
    on the cache store the list is published to, the default store or the one
    `DISPOSABLE_CACHE_STORE` names, and renews it while it runs. The lock is a cooperation, not a
-   fence: an update that finds it lost before the save saves nothing, and one that finds it lost
-   after the save removes the cached list, so the next check reads the storage file, which holds
-   the latest save. It cannot order two updates that both reached their save; where the order of
-   the lists matters, one scheduler runs the update. On the discard store there is no lock. A
-   failover store is refused: after a failback it can serve a list older than the storage file.
-   The cache key cannot be the lock's name, and every lock operation reads the store's writer.
+   fence: an update that finds it lost before the save saves nothing, and one that finds it lost,
+   or no longer to be checked, after the save removes the cached list and loads the storage file
+   again, which holds the latest save. It cannot order two updates that both reached their save;
+   where the order of the lists matters, one scheduler runs the update. The discard store is told
+   apart by its type, so an owner read that fails or answers with another owner is never taken for
+   a store without locks. Renewal stops before the lock is released, and the command waits for
+   the release for a bounded time. On the discard store there is no lock. A failover store is
+   refused: after a failback it can serve a list older than the storage file. The cache key cannot
+   be the lock's name, and every lock operation reads the store's writer.
    (`TestUpdateCommandLocksTheSelectedStore`, `TestUpdateCommandStopsWhenItLosesTheLock`,
-   `TestUpdateCommandLosesTheLockWhileItSaves`, `TestUpdateCommandOnTheDiscardStore`,
-   `TestFailoverStoreIsRefused`, `TestLeaseRenewsTheLock`.)
+   `TestUpdateCommandLosesTheLockWhileItSaves`, `TestUpdateCommandSavesNothingWhenOwnershipMoved`,
+   `TestUpdateCommandTreatsAFailedOwnerReadAfterTheSaveAsLost`, `TestCommandEndsWithTheLockReleased`,
+   `TestUpdateCommandOnTheDiscardStore`, `TestFailoverStoreIsRefused`, `TestLeaseRenewsTheLock`.)
 9. **Settings mistakes.** An invalid option, an empty source, a nil fetcher or MX resolver: `New`
    and `NewDefaultFetcher` return an error, so the application does not start with a silent default.
-   A cache store that does not exist, or a failover store, is found when first used and reported.
+   A cache store that does not exist, or a failover store, is found when first used and reported
+   by name: the framework's panic over it is not repeated, because its text can hold the store's
+   configuration. A release that fails is reported the same way, without its text.
 
 ## Where it fails open, on purpose
 

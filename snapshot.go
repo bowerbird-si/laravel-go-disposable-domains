@@ -91,11 +91,15 @@ func (d *Domains) mxHosts(ctx context.Context, domain string) []mxHost {
 		// null MX of RFC 7505, ".".
 		host := strings.TrimRight(record.Host, ".")
 		for _, key := range candidateKeys(host) {
-			if _, duplicate := seen[key]; duplicate {
+			parents := parentKeys(host)
+			// Two spellings of a rejected host can share a key and have different parents,
+			// so a record is the same host as an earlier one only when both are the same.
+			id := key + "\x00" + strings.Join(parents, "\x00")
+			if _, duplicate := seen[id]; duplicate {
 				continue
 			}
-			seen[key] = struct{}{}
-			hosts = append(hosts, mxHost{key: key, parents: parentKeys(host)})
+			seen[id] = struct{}{}
+			hosts = append(hosts, mxHost{key: key, parents: parents})
 		}
 	}
 	return hosts

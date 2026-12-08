@@ -1,8 +1,10 @@
 package disposable
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -15,10 +17,22 @@ const MaxListBytes = 8 << 20
 // json_decode($data, true) in DefaultFetcher::handle and DisposableDomains::getFromStorage, which
 // checked less: any JSON array was accepted. Parse does not bound the size of data; the
 // package's own reads, of a source, the storage file and the cache, cap it at MaxListBytes first.
+// Data that is not UTF-8, or that escapes an unpaired surrogate, is refused as PHP's json_decode
+// refused it: Go's decoder would put U+FFFD in the entry without a word.
 func Parse(data []byte) ([]string, error) {
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("%w: not valid UTF-8", ErrInvalidList)
+	}
 	var domains []string
 	if err := json.Unmarshal(data, &domains); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidList, err)
+	}
+	if !bytes.ContainsRune(data, utf8.RuneError) {
+		for i, domain := range domains {
+			if strings.ContainsRune(domain, utf8.RuneError) {
+				return nil, fmt.Errorf("%w: entry %d escapes an unpaired surrogate", ErrInvalidList, i)
+			}
+		}
 	}
 	return checkEntries(domains)
 }
@@ -57,8 +71,11 @@ func encodeList(entries []string) ([]byte, error) {
 		return nil, err
 	}
 	size := 2
-	for _, entry := range entries {
-		size += len(entry) + 3
+	for i, entry := range entries {
+		size += len(entry) + 2
+		if i > 0 {
+			size++ // the comma before this entry
+		}
 	}
 	if size > MaxListBytes {
 		return nil, fmt.Errorf("%w: more than %d bytes, the limit is %d", ErrTooLarge, size, MaxListBytes)

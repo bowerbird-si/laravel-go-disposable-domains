@@ -3,6 +3,7 @@ package laraveldisposable_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -32,11 +33,13 @@ const updateLock = "disposable-domains:update"
 type lockStore struct {
 	cache.Store
 	releaseFails atomic.Bool
+	owner        atomic.Value // the owner of the release that failed
 }
 
 func (s *lockStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
 	if s.releaseFails.Load() {
-		return false, errors.New("lock backend is away")
+		s.owner.Store(owner)
+		return false, fmt.Errorf("release failed for %s", owner)
 	}
 	return s.Store.ReleaseLock(ctx, name, owner)
 }
@@ -190,6 +193,10 @@ func TestUpdateCommandSurvivesAFailedRelease(t *testing.T) {
 	if !strings.Contains(output, successLine) || !strings.Contains(output, "update lock was not released") {
 		t.Errorf("the output lacks the success line or the warning: %s", output)
 	}
+	// The release's text can repeat the lock's owner: none of it is printed.
+	if owner, _ := store.owner.Load().(string); owner == "" || strings.Contains(output, owner) {
+		t.Errorf("the output repeats the lock's owner %q: %s", owner, output)
+	}
 	if !laraveldisposable.From(scoped(app)).IsDisposable(scoped(app), "x@fresh.example") {
 		t.Error("the list is not in use")
 	}
@@ -307,6 +314,11 @@ func TestUpdateCommandLosesTheLockWhileItSaves(t *testing.T) {
 	if raw, err := cache.Use("lists").Resolve(ctx).Store().Get(ctx, prefix+disposable.DefaultCacheKey); err != nil || raw != nil {
 		t.Errorf("the cache holds %q (%v), want nothing: it may hold a list older than the file", raw, err)
 	}
+	// The losing service reads the storage file again: it no longer answers with its own list.
+	ctxFirst := scoped(first)
+	if laraveldisposable.From(ctxFirst).IsDisposable(ctxFirst, "x@first.example") || !laraveldisposable.From(ctxFirst).IsDisposable(ctxFirst, "x@second.example") {
+		t.Error("the losing update's service still uses its own list")
+	}
 }
 
 // The discard store acquires a lock and never owns it. The update runs without one and saves
@@ -350,5 +362,126 @@ func TestFailoverStoreIsRefused(t *testing.T) {
 func TestReservedCacheKeyIsRefused(t *testing.T) {
 	if _, _, err := buildApp(t, map[string]string{"DISPOSABLE_CACHE_KEY": updateLock}); err == nil || !strings.Contains(err.Error(), "reserved for the update lock") {
 		t.Fatalf("an application with the lock's name as cache key starts with %v, want an error", err)
+	}
+}
+
+// handedOverStore is an in-memory store that hands every lock it acquires over to another
+// owner at once.
+type handedOverStore struct{ cache.Store }
+
+func (s *handedOverStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	if ok, err := s.Store.AcquireLock(ctx, name, owner, ttl); err != nil || !ok {
+		return ok, err
+	}
+	if _, err := s.Store.ReleaseLock(ctx, name, owner); err != nil {
+		return false, err
+	}
+	_, err := s.Store.AcquireLock(ctx, name, "another-owner", ttl)
+	return true, err
+}
+
+// ownerErrorsStore fails the next owner read each time failNext is set.
+type ownerErrorsStore struct {
+	cache.Store
+	failNext atomic.Bool
+}
+
+func (s *ownerErrorsStore) LockOwner(ctx context.Context, name string) (string, error) {
+	if s.failNext.Swap(false) {
+		return "", errors.New("lock backend is away")
+	}
+	return s.Store.LockOwner(ctx, name)
+}
+
+// A lock that another owner holds right after it was acquired is a lost lock, not a store
+// without locks: the update saves nothing.
+func TestUpdateCommandSavesNothingWhenOwnershipMoved(t *testing.T) {
+	server := listServer(t, `["fresh.example"]`)
+	app, base := namedApp(t, &handedOverStore{Store: cache.NewMemoryStore()}, map[string]string{"DISPOSABLE_SOURCES": server.URL})
+	path := storageFile(t, base, `["keep.example"]`)
+	output, code := runCommand(t, app, "disposable:update")
+	if code != 1 || !strings.Contains(output, "Nothing was saved") || strings.Contains(output, successLine) {
+		t.Fatalf("disposable:update exited %d: %s", code, output)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != `["keep.example"]` {
+		t.Errorf("the storage file holds %s (%v), want the previous list", data, err)
+	}
+}
+
+// An owner read that fails before the save saves nothing, and the lock is released after all.
+func TestUpdateCommandReleasesTheLockWhenTheOwnerReadFails(t *testing.T) {
+	server := listServer(t, `["fresh.example"]`)
+	store := &ownerErrorsStore{Store: cache.NewMemoryStore()}
+	app, base := namedApp(t, store, map[string]string{"DISPOSABLE_SOURCES": server.URL})
+	path := storageFile(t, base, `["keep.example"]`)
+	store.failNext.Store(true)
+	output, code := runCommand(t, app, "disposable:update")
+	if code != 1 || !strings.Contains(output, "could not be checked") || strings.Contains(output, successLine) {
+		t.Fatalf("disposable:update exited %d: %s", code, output)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != `["keep.example"]` {
+		t.Errorf("the storage file holds %s (%v), want the previous list", data, err)
+	}
+	if ok, err := cache.Use("lists").Lock(updateLock, time.Minute).Acquire(scoped(app)); err != nil || !ok {
+		t.Fatalf("the lock is still held after the command: %v", err)
+	}
+}
+
+// An owner read that fails after the save is a publication that cannot be shown to be held: the
+// cached list is removed and the service reads the storage file again, as after a lost lock.
+func TestUpdateCommandTreatsAFailedOwnerReadAfterTheSaveAsLost(t *testing.T) {
+	pausing := &pausingStore{Store: cache.NewMemoryStore(), entered: make(chan struct{}), release: make(chan struct{})}
+	store := &ownerErrorsStore{Store: pausing}
+	path := filepath.Join(t.TempDir(), "domains.json")
+	if err := os.WriteFile(path, []byte(`["keep.example"]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	firstList, secondList := listServer(t, `["first.example"]`), listServer(t, `["second.example"]`)
+	shared := map[string]string{"DISPOSABLE_STORAGE": path}
+	first, _ := namedApp(t, store, mergedVars(shared, map[string]string{"DISPOSABLE_SOURCES": firstList.URL}))
+	second, _ := namedApp(t, store, mergedVars(shared, map[string]string{"DISPOSABLE_SOURCES": secondList.URL}))
+	type outcome struct {
+		output string
+		code   int
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		output, code := runCommand(t, first, "disposable:update")
+		done <- outcome{output: output, code: code}
+	}()
+	select {
+	case <-pausing.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first update never reached the cache")
+	}
+	// Another process takes the lock and frees it again, so the second update can run.
+	ctxSecond := scoped(second)
+	other := cache.Use("lists").Lock(updateLock, time.Minute)
+	if err := other.ForceRelease(ctxSecond); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Release(ctxSecond); err != nil {
+		t.Fatal(err)
+	}
+	if output, code := runCommand(t, second, "disposable:update"); code != 0 {
+		t.Fatalf("the second update exited %d: %s", code, output)
+	}
+	// From here the first update's owner reads fail.
+	store.failNext.Store(true)
+	close(pausing.release)
+	got := <-done
+	if got.code != 1 || !strings.Contains(got.output, "could not be checked after the save") || strings.Contains(got.output, successLine) {
+		t.Fatalf("the first update exited %d: %s", got.code, got.output)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != `["second.example"]` {
+		t.Errorf("the storage file holds %s (%v), want the newer save", data, err)
+	}
+	ctx := scoped(first)
+	prefix := config.From(ctx).Cache.Prefix
+	if raw, err := cache.Use("lists").Resolve(ctx).Store().Get(ctx, prefix+disposable.DefaultCacheKey); err != nil || raw != nil {
+		t.Errorf("the cache holds %q (%v), want nothing", raw, err)
+	}
+	if laraveldisposable.From(ctx).IsDisposable(ctx, "x@first.example") || !laraveldisposable.From(ctx).IsDisposable(ctx, "x@second.example") {
+		t.Error("the first update's service does not read the storage file again")
 	}
 }

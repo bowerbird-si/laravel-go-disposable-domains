@@ -184,11 +184,12 @@ dense slice, where PHP's `getDomains()` keeps the gaps left by the whitelist.
   valid list is removed, as in PHP.
 - **Over a shared cache, `disposable:update` holds a lock on that cache store while it runs.** The lock
   lasts ten minutes and is renewed while the update runs. It is a cooperation between updates, not a fence:
-  it stops a second update that starts while one is running, and an update that finds the lock lost before
-  it saves, which saves nothing, or after it saved, which removes the cached list so the next check reads
-  the storage file. It cannot order two updates that both reached their save, so where the order of the
-  lists matters, one scheduler runs the update. A process that dies leaves the lock to expire. On the
-  discard store the update runs without a lock. A failover store is refused: it cannot hold the list.
+  it stops a second update that starts while one is running, and an update that finds the lock lost
+  before it saves, which saves nothing, or lost or not to be checked after it saved: that update removes
+  the cached list and loads the storage file again, so every process reads the latest save. It cannot
+  order two updates that both reached their save, so where the order of the lists matters, one scheduler
+  runs the update. A process that dies leaves the lock to expire. On the discard store the update runs
+  without a lock. A failover store is refused: it cannot hold the list.
 - **The list is held in memory.** It reloads at most once a minute (`DISPOSABLE_REFRESH_INTERVAL`), after a
   write, or on `Bootstrap`.
 - **Long input is not read.** An address over `disposable.MaxEmailBytes` (4096 bytes) fails the rule as an
@@ -258,7 +259,7 @@ inspection and the framework-free package.
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-95 tests · 105 PHP fixtures · 6 fuzz targets (counted by `kit readme`)
+105 tests · 105 PHP fixtures · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

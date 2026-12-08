@@ -9,32 +9,27 @@ import (
 )
 
 // scanMatches is PHP's algorithm over the port's keys: the domain's key against every entry's
-// key, exactly, and with subdomain matching the key of every part of the domain after a dot,
-// as the domain is spelled, against every entry's key. It walks the list; the implementation
-// uses a set and the keys of the parents.
+// key, exactly, and with subdomain matching the key of every part of the domain after a dot
+// against every entry's key. A valid name gives the parts of its ASCII form; a rejected name
+// gives the parts of its own text, as it is spelled. It walks the list; the implementation uses
+// a set and the keys of the parents.
 func scanMatches(entries []string, domain string, includeSubdomains bool) bool {
 	keys := candidateKeys(domain)
+	if !includeSubdomains || len(keys) == 0 {
+		return slices.ContainsFunc(entries, func(entry string) bool {
+			return slices.ContainsFunc(entryKeys(entry), func(key string) bool { return slices.Contains(keys, key) })
+		})
+	}
+	var parents []string
+	if text := keys[0]; !strings.HasPrefix(text, fallbackPrefix) {
+		parents = parentKeys(text)
+	} else {
+		parents = parentKeys(domain)
+	}
 	for _, entry := range entries {
-		for _, key := range keys {
+		for _, key := range slices.Concat(keys, parents) {
 			if slices.Contains(entryKeys(entry), key) {
 				return true
-			}
-		}
-		if !includeSubdomains || len(keys) == 0 {
-			continue
-		}
-		name, ok := trimRootDot(domain)
-		if !ok {
-			continue
-		}
-		for i := range len(name) - 1 {
-			if name[i] != '.' {
-				continue
-			}
-			for _, key := range candidateKeys(name[i+1:]) {
-				if slices.Contains(entryKeys(entry), key) {
-					return true
-				}
 			}
 		}
 	}
