@@ -2,7 +2,7 @@
 
 Go port of propaganistas/laravel-disposable-email: a validation rule for Laravel for Go that rejects disposable email domains, with a bundled domain list, an update command, a whitelist, subdomain matching and MX inspection. Community package, not affiliated with Laravel.
 
-This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/046431d9881ecb6df5c1f49927120ac78da2af93/STANDARDS.md)
+This package follows the bowerbird-si [package standards](https://github.com/bowerbird-si/package-kit/blob/f05a62a6e01974d82eecfaa55e0c3544dd7009c2/STANDARDS.md)
 at the kit commit pinned in `kit.toml`. The skills in `.agents/skills/` teach the workflows; read the
 matching one before you start:
 
