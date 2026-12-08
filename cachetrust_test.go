@@ -124,3 +124,34 @@ func TestFlushStorageAfterExternalRemoval(t *testing.T) {
 		t.Fatal("the removed list is still in use after FlushStorage")
 	}
 }
+
+// ReloadFromStorage skips the cache and loads the file under the lock of the write path, so a
+// cache-only save in flight ends before the skip is set and cannot bring its list back.
+func TestReloadFromStorageAfterAWriteInFlight(t *testing.T) {
+	ctx := context.Background()
+	cache := newOrderedCache()
+	d := newList(t, []string{"disk.example"}, disposable.WithCache(cache), disposable.WithRefreshInterval(time.Nanosecond))
+	saved := make(chan error, 1)
+	go func() { saved <- d.SaveToCache(ctx, []string{"cache.example"}) }()
+	cache.enteredFirst(t) // The save is inside its cache write, holding the lock.
+	reloaded := make(chan error, 1)
+	go func() { reloaded <- d.ReloadFromStorage(ctx) }()
+	time.Sleep(50 * time.Millisecond) // The reload waits for the lock; it cannot finish earlier.
+	select {
+	case err := <-reloaded:
+		t.Fatalf("ReloadFromStorage returned (%v) while a save was in progress", err)
+	default:
+	}
+	close(cache.release)
+	if err := <-saved; err != nil {
+		t.Fatalf("SaveToCache: %v", err)
+	}
+	if err := <-reloaded; err != nil {
+		t.Fatalf("ReloadFromStorage: %v", err)
+	}
+	for range 3 {
+		if !d.IsDisposable(ctx, "x@disk.example") || d.IsDisposable(ctx, "x@cache.example") {
+			t.Fatal("the cached list is in use after ReloadFromStorage, not the file's")
+		}
+	}
+}

@@ -125,17 +125,24 @@ func (l *lease) release(ctx context.Context, out *console.Console) {
 }
 
 // releaseLock asks the store to free this owner's lock, and returns an error when the store
-// fails or does not answer in time. The framework's own release strips the context of its
-// deadline, so the store is called directly.
+// fails, does not answer in time or panics. The framework's own release strips the context of
+// its deadline, so the store is called directly, with a fresh deadline: a release must not
+// depend on whether the command's context was canceled on the way out.
 func (l *lease) releaseLock(ctx context.Context) error {
-	c, prefix, err := oneStore(ctx, l.store)
+	c, prefix, err := oneStore(context.WithoutCancel(ctx), l.store)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := cacheContext(ctx)
+	ctx, cancel := cacheContext(context.WithoutCancel(ctx))
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
+		defer func() {
+			// A store's panic is not let out: its text can repeat a lock's owner.
+			if failed := recover(); failed != nil {
+				done <- errors.New("the store panicked")
+			}
+		}()
 		_, err := c.Store().ReleaseLock(ctx, prefix+updateLockName, l.lock.Owner())
 		done <- err
 	}()

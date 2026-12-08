@@ -123,6 +123,48 @@ func (s *hungReleaseStore) ReleaseLock(context.Context, string, string) (bool, e
 	return false, nil
 }
 
+// panickingReleaseStore panics in its release, with a text that repeats what it was given.
+type panickingReleaseStore struct{ cache.Store }
+
+func (s *panickingReleaseStore) ReleaseLock(_ context.Context, _, owner string) (bool, error) {
+	panic("release failed for " + owner + ": S3CRET-store")
+}
+
+// A store that panics during the release does not take the command down, and the panic's text
+// is not printed.
+func TestCommandSurvivesAPanickingRelease(t *testing.T) {
+	store := &panickingReleaseStore{Store: cache.NewMemoryStore()}
+	app, ctx := updateApp(t, store)
+	out, err := runUpdate(ctx, app)
+	if err != nil {
+		t.Fatalf("disposable:update: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Disposable domains list updated successfully.") || !strings.Contains(out, "update lock was not released") {
+		t.Errorf("the output lacks the success line or the warning: %s", out)
+	}
+	if strings.Contains(out, "S3CRET-store") {
+		t.Errorf("the output repeats the store's text: %s", out)
+	}
+}
+
+// The release does not depend on the command's context: one that was canceled on the way out
+// still leaves the lock free.
+func TestReleaseIgnoresACanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(lockContext(t))
+	defer cancel()
+	current := acquire(t, ctx)
+	var out strings.Builder
+	cancel()
+	current.release(ctx, console.New(nil, &out, &out))
+	if out.Len() != 0 {
+		t.Errorf("the release of a live lock warned: %s", out.String())
+	}
+	fresh := context.WithoutCancel(ctx)
+	if locked, err := cache.Lock(updateLockName, time.Minute).IsLocked(fresh); err != nil || locked {
+		t.Fatalf("the lock is still held after a release under a canceled context: locked %v, %v", locked, err)
+	}
+}
+
 // Renewal stops before the lock is released. A renewal that ran after the release would take the
 // lock again and leave it held when the command has ended.
 func TestCommandEndsWithTheLockReleased(t *testing.T) {

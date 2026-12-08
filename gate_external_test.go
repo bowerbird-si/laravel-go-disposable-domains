@@ -80,3 +80,29 @@ func TestJoinedDefaultErrorsKeepBothSentinels(t *testing.T) {
 		})
 	}
 }
+
+// asTimeoutError offers a timed-out network error through As and not as its cause.
+type asTimeoutError struct{}
+
+func (asTimeoutError) Error() string { return "dial failed" }
+
+func (asTimeoutError) As(target any) bool {
+	if netErr, ok := target.(*net.Error); ok {
+		*netErr = &net.DNSError{Err: "i/o timeout", Name: "lists.example", IsTimeout: true}
+		return true
+	}
+	return false
+}
+
+// A timeout offered through As is kept as one offered as a cause.
+func TestAsTimeoutIsKept(t *testing.T) {
+	fetcher := disposable.FetcherFunc(func(context.Context, string) ([]byte, error) { return nil, asTimeoutError{} })
+	d, err := disposable.New(disposable.WithFetcher(fetcher))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = d.Fetch(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Fetch error = %v, want the timeout kept", err)
+	}
+}

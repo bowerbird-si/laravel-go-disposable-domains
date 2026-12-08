@@ -282,13 +282,19 @@ func walk(err error, visit func(error)) {
 }
 
 // isTimeout reports whether any error in err's tree is a network error that timed out. Each
-// node is read once: an error that only offers a network error through As, and not as its
-// cause, is not unwound further.
+// node is read once, as a network error itself and through its own As method, apart from its
+// causes: a chain of wrappers costs work linear in its length.
 func isTimeout(err error) bool {
 	timedOut := false
 	walk(err, func(node error) {
 		if netErr, ok := node.(net.Error); ok && netErr.Timeout() {
 			timedOut = true
+		}
+		if as, ok := node.(interface{ As(any) bool }); ok {
+			var netErr net.Error
+			if as.As(&netErr) && netErr != nil && netErr.Timeout() {
+				timedOut = true
+			}
 		}
 	})
 	return timedOut

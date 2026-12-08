@@ -157,11 +157,16 @@ func (d *Domains) Bootstrap(ctx context.Context) error {
 // ReloadFromStorage loads the list from the storage file again, or the bundled list when there
 // is none, without reading the cache, and skips the cache until one of this process's writes
 // reaches it again. It is what an update that finds it lost its lock after its save calls: its
-// list may be in the cache, older than the file. The errors met on the way are returned as
-// Bootstrap returns them.
+// list may be in the cache, older than the file. The skip and the load happen under the lock of
+// the write path, so a write in flight either ends before both or starts after them. The
+// errors met on the way are returned as Bootstrap returns them.
 func (d *Domains) ReloadFromStorage(ctx context.Context) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.cacheDistrusted.Store(true)
-	return d.Bootstrap(ctx)
+	err := d.load(ctx)
+	d.note(err)
+	return err
 }
 
 // Domains returns a copy of the loaded entries as stored, in their stored order and without
