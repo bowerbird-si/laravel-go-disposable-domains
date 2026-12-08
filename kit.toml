@@ -2,8 +2,8 @@
 # `kit upgrade` updates [kit]; the rest is yours. Reference: the kit's README.
 
 [kit]
-version = "0.3.11"
-commit = "f05a62a6e01974d82eecfaa55e0c3544dd7009c2"
+version = "0.3.13"
+commit = "4957c6f251380a5e6335617773fd0c2a6bf5096e"
 
 [package]
 name = "laravel-go-disposable-domains"
@@ -30,4 +30,5 @@ run_examples = []               # examples to run, not just build
 # TEST_DATABASE_URL = "{postgres_url}"
 
 [ci.skip]
+test-386 = "go.laravel.com@v0.2.0/pagination overflows 32-bit int (maxPage = 4294967295)"
 # step = "Why this step doesn't apply, in a sentence."
