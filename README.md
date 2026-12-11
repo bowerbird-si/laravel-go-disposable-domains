@@ -10,12 +10,12 @@ the module: 109,388 entries, byte for byte the file the PHP package ships. The `
 command refreshes it from the sources you configure. A whitelist, subdomain matching and MX inspection
 are there as in PHP. The checks also work without Laravel, from the framework-free `disposable` package.
 
-**Status:** alpha. The first release is v0.1.0.
+**Status:** alpha.
 
 ## Quick start
 
 ```sh
-go get github.com/bowerbird-si/laravel-go-disposable-domains
+go get github.com/bowerbird-si/laravel-go-disposable-domains@v0.2.0
 ```
 
 Install the package and put the `Indisposable` rule on the email field:
@@ -202,7 +202,7 @@ dense slice, where PHP's `getDomains()` keeps the gaps left by the whitelist.
 ## Installation and configuration
 
 ```sh
-go get github.com/bowerbird-si/laravel-go-disposable-domains
+go get github.com/bowerbird-si/laravel-go-disposable-domains@v0.2.0
 ```
 
 Add `laraveldisposable.New()` to `laravel.Options.Packages`. Settings come from environment variables, or
@@ -255,7 +255,7 @@ inspection and the framework-free package.
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-disposable-domains` | `go.laravel.com` v0.2.0 | v0.2.0 | v0.2.0 | 1.27 |
+| `github.com/bowerbird-si/laravel-go-disposable-domains` | `go.laravel.com` v0.3.0 | v0.3.0 | v0.3.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->

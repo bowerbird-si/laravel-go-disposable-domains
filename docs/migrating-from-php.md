@@ -10,7 +10,7 @@ In the tables, `domains` is the service: `laraveldisposable.From(ctx)` in an app
 
 | PHP | Go |
 | --- | --- |
-| `composer require propaganistas/laravel-disposable-email` | `go get github.com/bowerbird-si/laravel-go-disposable-domains` |
+| `composer require propaganistas/laravel-disposable-email` | `go get github.com/bowerbird-si/laravel-go-disposable-domains@v0.2.0` |
 | Provider auto-discovery | `Packages: []laravel.Package{laraveldisposable.New()}` in `laravel.Options` |
 | `php artisan vendor:publish --tag=laravel-disposable-email` | Nothing to publish: environment variables, or `laraveldisposable.New(func(cfg *laraveldisposable.Config) { … })` |
 | `config('disposable-email.sources')` | `DISPOSABLE_SOURCES`, or `cfg.Sources` |
