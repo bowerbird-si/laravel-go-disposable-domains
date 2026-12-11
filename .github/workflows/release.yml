@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  KIT_SHA: 0c7ac58ff1b0d84bc959cb2aa0582be9f1a5c261 # kit-v0.3.14
+  KIT_SHA: 23086d6ac61598f9590b1d93d0cfd0ee86e18a1d # kit-v0.3.19
   VERSION: ${{ inputs.version }}
 
 concurrency:
@@ -57,7 +57,7 @@ jobs:
       - name: Verify the release
         id: verify
         env:
-          GH_TOKEN: ${{ github.token }}
+          KIT_GITHUB_READ_TOKEN: ${{ github.token }}
           GOPROXY: https://proxy.golang.org
         run: |
           python3 -I kit/bin/kit --root package release verify --version "$VERSION"
