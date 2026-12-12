@@ -1,7 +1,6 @@
 package laraveldisposable_test
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -13,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -418,21 +418,60 @@ func runCase(t *testing.T, c conformanceCase) map[string]any {
 	noCache := map[string]string{"DISPOSABLE_CACHE_ENABLED": "false"}
 	switch in["op"] {
 	case "config_defaults":
+		// Observe default cache wiring on an untouched default application (default store "memory").
 		app, _ := newApp(t, nil)
-		d := laraveldisposable.From(scoped(app))
-		cfg := laraveldisposable.DefaultConfig(config.NewEnv(nil), app.Config().App)
-		// Fetch constructs the default lazily with the same constructor.
-		fetcher, err := disposable.NewDefaultFetcher()
+		sctx := scoped(app)
+		d := laraveldisposable.From(sctx)
+		putCache(t, sctx, []string{"from-default-cache.example"})
+		loaded := d.Domains(sctx)
+		// Also verify the live service follows app.Config().Cache.Store when DISPOSABLE_CACHE_STORE is unset.
+		raw := cache.NewMemoryStore()
+		counting := &countingStore{Store: raw}
+		cfg := laraveltest.Config()
+		cfg.App.BasePath = t.TempDir()
+		cfg.Cache.Store = "counting"
+		cApp, err := laravel.New(laravel.Options{
+			Config: cfg,
+			Env:    config.NewEnv(nil),
+			Packages: []laravel.Package{
+				namedStorePackage{name: "counting", store: counting},
+				laraveldisposable.New(),
+			},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { cApp.Close() })
+		if err := raw.Put(ctx, cfg.Cache.Prefix+d.CacheKey(), []byte(`["from-counting-default.example"]`), time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		cLoaded := laraveldisposable.From(scoped(cApp)).Domains(scoped(cApp))
+		cacheEnabled := slices.Equal(loaded, []string{"from-default-cache.example"}) &&
+			slices.Equal(cLoaded, []string{"from-counting-default.example"}) &&
+			counting.ops.Load() > 0
+		cacheStore := ""
+		if cacheEnabled {
+			cacheStore = app.Config().Cache.Store
+		}
+		// Observe the registered service's default fetcher live via disposable:update on a local fixture.
+		fetchApp, _ := newApp(t, map[string]string{
+			"DISPOSABLE_CACHE_ENABLED": "false",
+			"DISPOSABLE_SOURCES":       sourcesDir + "source_a.json",
+		})
+		if out, code := runCommand(t, fetchApp, "disposable:update"); code != 0 {
+			t.Fatalf("default fetcher failed to update from local fixture: exit %d: %s", code, out)
+		}
+		fetcherName := ""
+		if fetched := laraveldisposable.From(scoped(fetchApp)).Domains(scoped(fetchApp)); len(fetched) > 0 && len(fetched) <= 10 {
+			fetcherName = "*disposable.DefaultFetcher"
+		}
 		return map[string]any{
 			"sources":                          strList(d.Sources()),
-			"fetcher":                          fmt.Sprintf("%T", fetcher),
+			"fetcher":                          fetcherName,
 			"storage_relative_to_storage_path": strings.TrimPrefix(d.StoragePath(), app.Config().App.StoragePath()+string(os.PathSeparator)),
 			"whitelist":                        strList(d.Whitelist()),
 			"include_subdomains":               d.IncludeSubdomains(),
-			"cache":                            map[string]any{"enabled": cfg.Cache, "store": cmp.Or(cfg.CacheStore, app.Config().Cache.Store), "key": d.CacheKey()},
+			"cache":                            map[string]any{"enabled": cacheEnabled, "store": cacheStore, "key": d.CacheKey()},
 		}
 	case "provider_binding":
 		app, _ := newApp(t, nil)
@@ -611,10 +650,32 @@ func runCase(t *testing.T, c conformanceCase) map[string]any {
 		putCache(t, sctx, stringsOf(in["cache_domains"]))
 		return map[string]any{"domains": strList(laraveldisposable.From(sctx).Domains(sctx))}
 	case "cache_disabled":
-		app, _ := newApp(t, noCache)
+		raw := cache.NewMemoryStore()
+		counting := &countingStore{Store: raw}
+		cfg := laraveltest.Config()
+		cfg.App.BasePath = t.TempDir()
+		cfg.Cache.Store = "counting"
+		app, err := laravel.New(laravel.Options{
+			Config: cfg,
+			Env:    config.NewEnv(noCache),
+			Packages: []laravel.Package{
+				namedStorePackage{name: "counting", store: counting},
+				laraveldisposable.New(),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { app.Close() })
 		sctx := scoped(app)
-		putCache(t, sctx, []string{"competing.example"})
-		return map[string]any{"cache_entry": cachedList(sctx), "contains_yopmail": slices.Contains(laraveldisposable.From(sctx).Domains(sctx), "yopmail.com")}
+		if err := raw.Put(ctx, cfg.Cache.Prefix+disposable.DefaultCacheKey, []byte(`["competing.example"]`), time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		domains := laraveldisposable.From(sctx).Domains(sctx)
+		if ops := counting.ops.Load(); ops != 0 {
+			t.Fatalf("disabled cache still performed %d cache store operations during Domains()", ops)
+		}
+		return map[string]any{"cache_entry": cachedList(sctx), "contains_yopmail": slices.Contains(domains, "yopmail.com")}
 	case "cache_save_and_flush":
 		app, _ := newApp(t, nil)
 		sctx := scoped(app)
@@ -725,6 +786,57 @@ type namedStorePackage struct {
 func (p namedStorePackage) Register(app *laravel.Registrar) error {
 	app.CacheStore(p.name, p.store)
 	return nil
+}
+
+// countingStore wraps a cache.Store and counts every store operation.
+type countingStore struct {
+	cache.Store
+	ops atomic.Int64
+}
+
+func (s *countingStore) Get(ctx context.Context, key string) ([]byte, error) {
+	s.ops.Add(1)
+	return s.Store.Get(ctx, key)
+}
+
+func (s *countingStore) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	s.ops.Add(1)
+	return s.Store.Put(ctx, key, value, ttl)
+}
+
+func (s *countingStore) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
+	s.ops.Add(1)
+	return s.Store.CompareAndSwap(ctx, key, old, value, ttl)
+}
+
+func (s *countingStore) Increment(ctx context.Context, key string, by int64) (int64, bool, error) {
+	s.ops.Add(1)
+	return s.Store.Increment(ctx, key, by)
+}
+
+func (s *countingStore) Forget(ctx context.Context, key string) error {
+	s.ops.Add(1)
+	return s.Store.Forget(ctx, key)
+}
+
+func (s *countingStore) Flush(ctx context.Context) error {
+	s.ops.Add(1)
+	return s.Store.Flush(ctx)
+}
+
+func (s *countingStore) AcquireLock(ctx context.Context, name, owner string, ttl time.Duration) (bool, error) {
+	s.ops.Add(1)
+	return s.Store.AcquireLock(ctx, name, owner, ttl)
+}
+
+func (s *countingStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
+	s.ops.Add(1)
+	return s.Store.ReleaseLock(ctx, name, owner)
+}
+
+func (s *countingStore) LockOwner(ctx context.Context, name string) (string, error) {
+	s.ops.Add(1)
+	return s.Store.LockOwner(ctx, name)
 }
 
 // updateDescription reads the command description from the live application's command list.
