@@ -5,6 +5,9 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,6 +47,34 @@ func (c *orderedCache) enteredFirst(t *testing.T) {
 	}
 }
 
+// waitForWriter waits for the contended operation to block in the write mutex.
+// A mutex wait is not a durable block in testing/synctest.
+func waitForWriter(t *testing.T, operation string, done <-chan error) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	stack := make([]byte, 8192)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("%s returned before the current write ended: %v", operation, err)
+		default:
+		}
+		n := runtime.Stack(stack, true)
+		if n == len(stack) {
+			stack = make([]byte, 2*len(stack))
+			continue
+		}
+		for trace := range strings.SplitSeq(string(stack[:n]), "\n\n") {
+			if strings.Contains(trace, "[sync.Mutex.Lock]") &&
+				strings.Contains(trace, "(*Domains)."+operation+"(") {
+				return
+			}
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("%s never waited for the write mutex", operation)
+}
+
 // The scenario of the security review: a cache-only save writes the cache and makes this
 // process trust it again; a storage save whose cache write fails makes it distrust the cache.
 // The two take the lock of the write path one after the other. Without that, the cache-only
@@ -52,17 +83,16 @@ func (c *orderedCache) enteredFirst(t *testing.T) {
 func TestSaveToCacheIsSerialisedWithSaves(t *testing.T) {
 	ctx := context.Background()
 	cache := newOrderedCache()
+	release := sync.OnceFunc(func() { close(cache.release) })
+	defer release()
 	d := newList(t, []string{"old.example"}, disposable.WithCache(cache), disposable.WithRefreshInterval(time.Nanosecond))
 	only := make(chan error, 1)
 	go func() { only <- d.SaveToCache(ctx, []string{"third.example"}) }()
 	cache.enteredFirst(t)
 	saved := make(chan error, 1)
 	go func() { saved <- d.SaveToStorage(ctx, []string{"new.example"}) }()
-	time.Sleep(100 * time.Millisecond)
-	if cache.calls.Load() != 1 {
-		t.Fatal("a storage save reached the cache while a cache-only save was writing it")
-	}
-	close(cache.release)
+	waitForWriter(t, "commit", saved)
+	release()
 	if err := <-only; err != nil {
 		t.Fatalf("SaveToCache: %v", err)
 	}
@@ -82,18 +112,16 @@ func TestSaveToCacheIsSerialisedWithSaves(t *testing.T) {
 func TestFlushStorageWaitsForASave(t *testing.T) {
 	ctx := context.Background()
 	cache := newOrderedCache()
+	release := sync.OnceFunc(func() { close(cache.release) })
+	defer release()
 	d := newList(t, []string{"start.example"}, disposable.WithCache(cache))
 	saved := make(chan error, 1)
 	go func() { saved <- d.SaveToStorage(ctx, []string{"saved.example"}) }()
 	cache.enteredFirst(t) // The file is written; the save is in its cache write.
 	flushed := make(chan error, 1)
 	go func() { flushed <- d.FlushStorage() }()
-	select {
-	case err := <-flushed:
-		t.Fatalf("FlushStorage returned (%v) while a save was in progress", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(cache.release)
+	waitForWriter(t, "FlushStorage", flushed)
+	release()
 	if err := <-saved; err != nil {
 		t.Fatalf("SaveToStorage: %v", err)
 	}
@@ -130,19 +158,16 @@ func TestFlushStorageAfterExternalRemoval(t *testing.T) {
 func TestReloadFromStorageAfterAWriteInFlight(t *testing.T) {
 	ctx := context.Background()
 	cache := newOrderedCache()
+	release := sync.OnceFunc(func() { close(cache.release) })
+	defer release()
 	d := newList(t, []string{"disk.example"}, disposable.WithCache(cache), disposable.WithRefreshInterval(time.Nanosecond))
 	saved := make(chan error, 1)
 	go func() { saved <- d.SaveToCache(ctx, []string{"cache.example"}) }()
 	cache.enteredFirst(t) // The save is inside its cache write, holding the lock.
 	reloaded := make(chan error, 1)
 	go func() { reloaded <- d.ReloadFromStorage(ctx) }()
-	time.Sleep(50 * time.Millisecond) // The reload waits for the lock; it cannot finish earlier.
-	select {
-	case err := <-reloaded:
-		t.Fatalf("ReloadFromStorage returned (%v) while a save was in progress", err)
-	default:
-	}
-	close(cache.release)
+	waitForWriter(t, "ReloadFromStorage", reloaded)
+	release()
 	if err := <-saved; err != nil {
 		t.Fatalf("SaveToCache: %v", err)
 	}
@@ -153,5 +178,35 @@ func TestReloadFromStorageAfterAWriteInFlight(t *testing.T) {
 		if !d.IsDisposable(ctx, "x@disk.example") || d.IsDisposable(ctx, "x@cache.example") {
 			t.Fatal("the cached list is in use after ReloadFromStorage, not the file's")
 		}
+	}
+}
+
+// A successful publish from a second service must not restore the first
+// service's trust after its storage save failed to publish.
+func TestCacheTrustIsPerService(t *testing.T) {
+	ctx := context.Background()
+	shared := &spyCache{values: map[string][]byte{}, putErr: errors.New("cache unavailable")}
+	first := newList(t, []string{"old.example"}, disposable.WithCache(shared))
+	if err := first.SaveToStorage(ctx, []string{"disk.example"}); !errors.Is(err, disposable.ErrCacheWrite) {
+		t.Fatalf("SaveToStorage: %v", err)
+	}
+	shared.putErr = nil
+	second, err := disposable.New(disposable.WithCache(shared), disposable.WithRefreshInterval(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.SaveToCache(ctx, []string{"shared.example"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []*disposable.Domains{first, second} {
+		if err := d.Bootstrap(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !first.IsDisposable(ctx, "a@disk.example") || first.IsDisposable(ctx, "a@shared.example") {
+		t.Fatal("a write from another service restored the first service's cache trust")
+	}
+	if !second.IsDisposable(ctx, "a@shared.example") {
+		t.Fatal("the second service did not load the shared cache entry")
 	}
 }

@@ -90,12 +90,10 @@ The port keeps PHP's rule, list, command and service, and changes these on purpo
 
 PHP is the oracle. The Rust port of the same PHP package runs the PHP package in a pinned image and
 publishes the fixtures, which this repository copies with `scripts/kit parity sync`. Every fixture case
-runs through this port: 63 of the 105 cases give PHP's answer, and the other 42 are the differences
-below. Each of those is recorded with the port's result and its reason in
-[`laraveldisposable/testdata/differences.json`](laraveldisposable/testdata/differences.json); PHP's result
-is in the fixture of the case. The test fails when the port's answer drifts from what is recorded.
+runs through this port. Of 83 observed comparisons, 59 match PHP and 24 differ. The runner reports
+6 structural and 16 adapted comparisons separately. Each differing result and its reason appear in
+`laraveldisposable/testdata/differences.json`. The test fails when the Go result drifts from its record.
 
-Two kinds of recorded case are not an observed difference in behaviour, and their reason says so.
 A **structural comparison** reports the Go shape of something PHP has in another form, such as a fetcher
 class name, a container alias or a string rule's parameters. An **adapted comparison** runs the nearest Go
 configuration for a PHP one that Go cannot express, such as a non-array `sources` value. The fixtures
@@ -172,7 +170,7 @@ dense slice, where PHP's `getDomains()` keeps the gaps left by the whitelist.
   of the error. `errors.Is` still tells a timeout, a cancellation, a missing file and a permission denial
   apart.
 - **The storage write replaces the file by rename**, after a temporary file in the same directory and an
-  fsync of it; the directory's own sync is a best effort. A missing parent directory is created; PHP could
+  fsync of it. Atomic replacement depends on the platform and filesystem. The directory sync is best effort. A missing parent directory is created; PHP could
   not write the file then. After `SaveToStorage` and `Update` the saved list is in use at once; PHP waited
   for `bootstrap()`. `FlushStorage` makes the next check reload, which reads the cache
   first as ever: `FlushCache` removes a list kept there.
@@ -259,7 +257,7 @@ inspection and the framework-free package.
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-115 tests · 105 PHP fixtures · 6 fuzz targets (counted by `kit readme`)
+118 tests · 105 PHP fixtures · 6 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

@@ -227,9 +227,17 @@ func FuzzIndisposableRule(f *testing.F) {
 		}
 		messages, emailMessages := errs.Messages("email"), emailErrs.Messages("email")
 		switch {
+		case len(email) > disposable.MaxEmailBytes && strings.TrimSpace(email) == "":
+			if len(messages) != 0 {
+				t.Fatalf("an oversized blank value returned %q; want no failures", messages)
+			}
+		case len(email) > disposable.MaxEmailBytes:
+			if !slices.Equal(messages, []string{emailMessage}) {
+				t.Fatalf("an oversized value returned %q; want the email failure", messages)
+			}
 		case len(emailMessages) > 0 && !slices.Equal(messages, emailMessages):
 			t.Errorf("the rule answered %q for an address the email rule refuses, want that rule's %q", messages, emailMessages)
-		case len(emailMessages) == 0 && len(email) <= disposable.MaxEmailBytes:
+		case len(emailMessages) == 0:
 			disposed := laraveldisposable.From(ctx).IsDisposable(ctx, email)
 			if disposed && !slices.Equal(messages, []string{disposableMessage}) {
 				t.Errorf("the rule answered %q for a disposable address, want %q", messages, disposableMessage)

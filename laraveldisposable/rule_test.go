@@ -159,6 +159,24 @@ func TestIndisposableInspectMXRecords(t *testing.T) {
 	if passed, _ := check(ctx, t, "ada@forwarder.example", laraveldisposable.Indisposable{}.InspectMXRecords()); passed {
 		t.Error("a domain whose mail is handled by a listed host passed with InspectMXRecords")
 	}
+	base := laraveldisposable.Indisposable{}
+	withMX := base.InspectMXRecords()
+	withMessage := base.Message("Use an address you can keep.")
+	if passed, _ := check(ctx, t, "ada@forwarder.example", base); !passed {
+		t.Error("adding MX inspection changed the base rule")
+	}
+	if passed, _ := check(ctx, t, "ada@forwarder.example", withMessage); !passed {
+		t.Error("the message option inherited MX inspection from a different copy")
+	}
+	if _, got := check(ctx, t, "ada@forwarder.example", withMX); !slices.Equal(got, []string{disposableMessage}) {
+		t.Errorf("MX copy message = %q", got)
+	}
+	if _, got := check(ctx, t, "ada@yopmail.com", withMessage); !slices.Equal(got, []string{"Use an address you can keep."}) {
+		t.Errorf("message copy failure = %q", got)
+	}
+	if _, got := check(ctx, t, "ada@yopmail.com", base); !slices.Equal(got, []string{disposableMessage}) {
+		t.Errorf("base rule message changed to %q", got)
+	}
 	if lookups == nil || lookups[0] != "forwarder.example." { // The absolute name, with its root dot.
 		t.Errorf("the resolver saw %v", lookups)
 	}

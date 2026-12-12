@@ -66,7 +66,8 @@ disabled (`DISPOSABLE_CACHE_ENABLED=false`): the list then comes from the storag
    (with its root dot), so a search list on the host cannot turn the answer into another domain's.
 4. **A malicious or broken source.** `[null]`, `[]`, an object, a non-string, a page of HTML: all
    refused, and nothing is written. The merged list is capped. The storage write is a rename of a
-   complete file (temporary file, fsync, rename), so a reader never sees half a list. A failed update leaves the
+   complete file (temporary file, fsync, rename). On filesystems that provide atomic replacement,
+   readers see a complete old or new file. A failed update leaves the
    previous list in place. The one exception is the step after the save: when the file is written
    and the cache then refuses the list, the list is saved and in use, the command exits 1 and says
    so, and the process that saved it skips the cache until one of its own writes reaches it again.

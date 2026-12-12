@@ -20,6 +20,9 @@ func FuzzCacheBridge(f *testing.F) {
 	for _, seed := range [][]byte{[]byte(`["a.example"]`), []byte(`[]`), []byte(`"foo"`), []byte(`not json`), []byte(`{"a":1}`), []byte(`[null]`), {}} {
 		f.Add(seed)
 	}
+	// The JSON is valid, including its trailing whitespace, but over the cache limit.
+	large := append([]byte(`["a.example"]`), bytes.Repeat([]byte{' '}, 8<<20)...)
+	f.Add(large)
 	key := disposable.DefaultCacheKey
 	b := cacheBridge{fixed: cache.New(cache.NewMemoryStore(), "prefix"), prefix: "prefix"}
 	d, err := disposable.New(disposable.WithCache(b), disposable.WithRefreshInterval(0))
@@ -28,12 +31,16 @@ func FuzzCacheBridge(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, value []byte) {
 		ctx := context.Background()
-		if len(value) > 0 {
-			if err := b.Put(ctx, key, value, time.Hour); err != nil {
-				t.Skip()
+		if value == nil {
+			value = []byte{} // The store distinguishes an empty value from an absent key.
+		}
+		if err := b.Put(ctx, key, value, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if len(value) <= 8<<20 {
+			if got, ok, err := b.Get(ctx, key); !ok || err != nil || !bytes.Equal(got, value) {
+				t.Fatalf("seeded cache value: present %v, error %v", ok, err)
 			}
-		} else if err := b.Forget(ctx, key); err != nil {
-			t.Skip()
 		}
 		if loadErr := d.Bootstrap(ctx); loadErr != nil {
 			t.Fatalf("Bootstrap: %v", loadErr)
@@ -42,7 +49,7 @@ func FuzzCacheBridge(f *testing.F) {
 		cached, ok, cacheErr := b.Get(ctx, key)
 		want, parseErr := disposable.Parse(value)
 		switch {
-		case parseErr == nil:
+		case parseErr == nil && len(value) <= 8<<20:
 			// A valid list is the list in use, and it is left in the cache.
 			if !ok || cacheErr != nil || !bytes.Equal(cached, value) {
 				t.Fatalf("a valid cached list reads back as present %v, error %v", ok, cacheErr)
@@ -50,21 +57,13 @@ func FuzzCacheBridge(f *testing.F) {
 			if !slices.Equal(d.Domains(ctx), want) {
 				t.Fatalf("a valid cached list is not the list in use")
 			}
-		case len(value) > 0:
+		default:
 			// An invalid value is removed, and the bundled list is used.
 			if ok || cacheErr != nil {
 				t.Fatalf("an invalid cached value is still there: present %v, error %v", ok, cacheErr)
 			}
 			if len(d.Domains(ctx)) != disposable.BundledEntries {
 				t.Fatalf("the bundled list is not in use after an invalid cached value")
-			}
-		default:
-			// No value: the bundled list, and nothing was written.
-			if ok || cacheErr != nil {
-				t.Fatalf("an absent value reads as present %v, error %v", ok, cacheErr)
-			}
-			if len(d.Domains(ctx)) != disposable.BundledEntries {
-				t.Fatalf("the bundled list is not in use without a cached value")
 			}
 		}
 	})

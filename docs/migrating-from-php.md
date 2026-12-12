@@ -138,7 +138,7 @@ These differences are deliberate. Each one is tested.
   is replaced by its category and whose cause is kept out of the error. `errors.Is` still tells a timeout, a
   cancellation, a missing file and a permission denial apart.
 - **The storage write replaces the file by rename**, after a temporary file in the same directory and an
-  fsync of it. A missing parent directory is created. After `SaveToStorage` and `Update` the saved list is in use at once; PHP waited for
+  fsync of it. Atomic replacement depends on the platform and filesystem. A missing parent directory is created. After `SaveToStorage` and `Update` the saved list is in use at once; PHP waited for
   `bootstrap()`. `FlushStorage` makes the next check reload, which reads the cache first as ever:
   `FlushCache` removes a list kept there.
 - **Loads never refill the cache.** Only `SaveToStorage`, `Update` and `SaveToCache` write it, so a process

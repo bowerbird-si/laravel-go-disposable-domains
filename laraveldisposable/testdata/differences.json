@@ -1,4 +1,13 @@
 {
+  "cache-disabled-skips-cache": {
+    "reason": "A competing cache entry is seeded by the runner. The disabled adapter leaves it untouched and uses the bundled list.",
+    "result": {
+      "cache_entry": [
+        "competing.example"
+      ],
+      "contains_yopmail": true
+    }
+  },
   "cache-empty-array-recovered": {
     "reason": "Loads never refill the cache; PHP's bootstrap stored the storage list there.",
     "result": {
@@ -64,7 +73,7 @@
     "result": {
       "active_domains": null,
       "active_domains_count": null,
-      "description": "Updates to the latest disposable email domains list",
+      "description": null,
       "exception_class": "rejected at construction",
       "exception_message": "laravel: the package *laraveldisposable.Package: laraveldisposable: disposable: a source is empty",
       "exit_code": null,
@@ -181,7 +190,7 @@
       "cache": {
         "enabled": true,
         "key": "disposable_email:domains",
-        "store": "default"
+        "store": "memory"
       },
       "fetcher": "*disposable.DefaultFetcher",
       "include_subdomains": false,
@@ -193,7 +202,7 @@
     }
   },
   "config-provider-binding": {
-    "reason": "Structural comparison: PHP resolved a container alias and a class name to one object. The port registers the service once as *disposable.Domains and From(ctx) is its only binding, so the runner reads that same service for both.",
+    "reason": "Structural comparison: PHP resolved a container alias and a class name to one object. The port registers the service once as *disposable.Domains so the runner compares typed service resolution and From(ctx).",
     "result": {
       "alias_class": "*disposable.Domains",
       "class_class": "*disposable.Domains",
@@ -207,19 +216,19 @@
       "command_description": "Updates to the latest disposable email domains list",
       "command_registered": true,
       "disposable_passes": false,
-      "string_rule_registered": false
+      "rule_type": "laraveldisposable.Indisposable"
     }
   },
   "config-provider-composer-discovery": {
     "reason": "Laravel for Go has no provider auto-discovery: the application lists the package in laravel.Options.Packages.",
     "result": {
-      "providers": []
+      "command_discovered": false
     }
   },
   "config-provider-publish-tag": {
     "reason": "Laravel for Go has no config file to publish: the settings come from environment variables.",
     "result": {
-      "publishes": null
+      "publish_exit_code": -1
     }
   },
   "fetcher-default-empty-array": {
@@ -417,9 +426,11 @@
     }
   },
   "validation-rule-set-parameters-variants": {
-    "reason": "Structural comparison: Laravel for Go rules take typed options, so InspectMXRecords() is the only parameter. It returns a copy of the rule, and the runner reports that option where PHP listed its parameter forms.",
+    "reason": "Structural comparison: Laravel for Go rules take typed options, so InspectMXRecords() is the only parameter. It returns a copy of the rule, and the runner compares its result with the base rule before and after the call.",
     "result": {
-      "typed_rule": "Indisposable{}.InspectMXRecords()"
+      "base_after_option": false,
+      "default": false,
+      "inspect_mx": true
     }
   },
   "validation-string-rule-disposable": {

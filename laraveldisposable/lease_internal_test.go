@@ -2,6 +2,7 @@ package laraveldisposable
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -147,12 +148,33 @@ func TestCommandSurvivesAPanickingRelease(t *testing.T) {
 	}
 }
 
+type deadlineReleaseStore struct{ cache.Store }
+
+func (s deadlineReleaseStore) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if deadline, ok := ctx.Deadline(); !ok || !time.Now().Before(deadline) {
+		return false, errors.New("release requires a live deadline")
+	}
+	return s.Store.ReleaseLock(ctx, name, owner)
+}
+
 // The release does not depend on the command's context: one that was canceled on the way out
 // still leaves the lock free.
 func TestReleaseIgnoresACanceledContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(lockContext(t))
+	store := deadlineReleaseStore{Store: cache.NewMemoryStore()}
+	_, parent := updateApp(t, store)
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	current := acquire(t, ctx)
+	client, _, err := oneStore(ctx, "lists")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := &lease{lock: client.Lock(updateLockName, updateLock), store: "lists"}
+	if ok, err := current.call(ctx, current.lock.Acquire); !ok || err != nil {
+		t.Fatalf("acquiring the lock: %v", err)
+	}
 	var out strings.Builder
 	cancel()
 	current.release(ctx, console.New(nil, &out, &out))
@@ -160,7 +182,7 @@ func TestReleaseIgnoresACanceledContext(t *testing.T) {
 		t.Errorf("the release of a live lock warned: %s", out.String())
 	}
 	fresh := context.WithoutCancel(ctx)
-	if locked, err := cache.Lock(updateLockName, time.Minute).IsLocked(fresh); err != nil || locked {
+	if locked, err := client.Lock(updateLockName, time.Minute).IsLocked(fresh); err != nil || locked {
 		t.Fatalf("the lock is still held after a release under a canceled context: locked %v, %v", locked, err)
 	}
 }

@@ -93,8 +93,8 @@ func isThrowaway(ctx context.Context, email string) bool {
 ## Updating the list
 
 The bundled list is the one the PHP package 3.0.1 ships, and it ages. `disposable:update` fetches the
-sources in `DISPOSABLE_SOURCES`, merges them in order, writes the result to the storage file and puts it in
-the cache:
+sources in `DISPOSABLE_SOURCES`, merges them in order, writes the result to the storage file and publishes it to
+the cache when caching is enabled.
 
 ```sh
 go run . disposable:update
@@ -112,16 +112,19 @@ and exits 0. Any failure exits 1 without the last line:
 
 - With no sources, it says "No sources are configured: set DISPOSABLE_SOURCES." and writes nothing.
 - When a source cannot be fetched or does not hold a JSON array of non-empty domains, nothing is written and
-  the stored list stays as it was. An empty result and a list over 8 MiB are refused the same way. The
-  output names the failing source by its position and gives the category; it never repeats the source, whose
-  URL can carry credentials or a token in its query. That holds for a custom fetcher too: its error is
-  replaced by its category.
+  the stored list stays as it was. The output names that source by position and reports its error category.
+  This also applies to errors from custom fetchers. The source URL may carry credentials, so the command
+  omits it. An empty result or a merged list over 8 MiB also aborts the update. The merged-size error applies
+  to the combined list.
 - When the file is saved but the cache cannot take the list, the save stays and the output says so. The
   process that ran the update keeps the saved list and skips the cache until one of its own writes reaches
   it again; other processes read the previous cached list until the next update succeeds.
 
-The process that ran the update uses the new list at once. Other processes pick it up from the cache, or
-from the storage file, at their next reload (once a minute by default).
+The process that ran the update uses the new list at once. For other processes to refresh automatically,
+set a positive refresh interval (one minute by default) and point them at the same storage file.
+When they share an enabled cache, a reload prefers its entry and falls back to the file.
+The writer flushes a temporary file in the same directory and renames it over the storage file.
+Atomic replacement depends on the platform and filesystem.
 
 Over a shared cache, `disposable:update` holds a lock on the cache store the list is published to, the
 default store or the one `DISPOSABLE_CACHE_STORE` names. A second update that starts while one is running
@@ -201,18 +204,14 @@ storage file. Give write access to the cache store only to the application and t
 
 ## The whitelist and subdomains
 
-A whitelist entry is removed from the list, and it matches like a list entry: case-insensitively and in any
-spelling. An address on that domain then passes, unless something else rejects it: a subdomain of it that is
-listed in its own right, or with MX inspection a mail host on a listed domain. The whitelist does not change
-subdomain matching: with it on, the unlisted subdomains of a whitelisted domain pass, and a listed domain
-above it still rejects the address.
+A whitelist entry removes the matching domain from the list. Matching ignores case and normalizes domain
+spellings. Suppose the list includes both `mailinator.com` and `sub.mailinator.com`.
+With `DISPOSABLE_WHITELIST=mailinator.com`, an address at `mailinator.com` passes the domain check.
+An address at `sub.mailinator.com` still fails because its exact domain has its own entry.
 
-```sh
-DISPOSABLE_WHITELIST=yopmail.com,mailinator.com
-```
-
-With `DISPOSABLE_INCLUDE_SUBDOMAINS=true`, a subdomain of a listed domain is disposable too: with
-`mailinator.com` on the list, an address on `sub.mailinator.com` is rejected. It is off by default, as in PHP.
+With `DISPOSABLE_INCLUDE_SUBDOMAINS=true`, a listed parent also rejects its subdomains. Whitelisting
+`sub.mailinator.com` alone leaves `mailinator.com` on the list, so the parent still blocks
+addresses at `sub.mailinator.com`. MX inspection can also reject an address whose mail host is listed.
 
 ## MX inspection
 
@@ -271,3 +270,8 @@ domains, err := disposable.New(
 With a storage path, `domains.Update(ctx)` fetches the sources and saves the merged list, and returns the
 number of entries. `WithCache` shares the list between processes through any store that implements
 `disposable.Cache`. A `Domains` value is safe for concurrent use; build it once and share it.
+
+
+In the Laravel adapter, nil `Config.Fetcher` and `Config.MXResolver` fields select the defaults.
+In the core API, omit `WithFetcher` and `WithMXResolver` to get those defaults. Passing nil explicitly
+to either core option returns an error.

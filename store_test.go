@@ -109,7 +109,7 @@ func TestSaveToStorageWithoutStoragePath(t *testing.T) {
 	if err := d.FlushStorage(); err != nil {
 		t.Fatalf("FlushStorage = %v, want nil", err)
 	}
-	if err := d.SaveToCache(context.Background(), []string{"a.example"}); err != nil {
+	if err := d.SaveToCache(context.Background(), []string{""}); err != nil {
 		t.Fatalf("SaveToCache without a cache = %v, want nil", err)
 	}
 	if err := d.FlushCache(context.Background()); err != nil {
@@ -168,6 +168,12 @@ func TestSaveToCacheAndFlushCache(t *testing.T) {
 	if err := d.SaveToCache(ctx, []string{"other.example"}); err != nil {
 		t.Fatalf("SaveToCache: %v", err)
 	}
+	if err := d.SaveToCache(ctx, []string{"replacement.example", ""}); !errors.Is(err, disposable.ErrInvalidList) {
+		t.Fatalf("SaveToCache with an empty entry: %v", err)
+	}
+	if got, ok, err := cache.Get(ctx, d.CacheKey()); err != nil || !ok || string(got) != `["other.example"]` {
+		t.Fatalf("cache after invalid save = %q, present %v, err %v", got, ok, err)
+	}
 	if puts, _ := cache.writes(); puts != 1 {
 		t.Fatalf("the cache received %d puts, want 1", puts)
 	}
@@ -179,5 +185,51 @@ func TestSaveToCacheAndFlushCache(t *testing.T) {
 	}
 	if _, forgets := cache.writes(); forgets != 1 {
 		t.Fatalf("the cache received %d forgets, want 1", forgets)
+	}
+}
+
+func TestFlushStorageAndCacheInEitherOrder(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"storage first", "cache first"} {
+		t.Run(name, func(t *testing.T) {
+			d := newList(t, []string{"stored.example"}, disposable.WithCache(&spyCache{}))
+			if err := d.SaveToCache(ctx, []string{"cached.example"}); err != nil {
+				t.Fatal(err)
+			}
+			assertActive := func(domain string) {
+				t.Helper()
+				if !d.IsDisposable(ctx, "a@"+domain) {
+					t.Fatalf("%s is not active", domain)
+				}
+			}
+			assertActive("cached.example")
+			storage := d.FlushStorage
+			cache := func() error { return d.FlushCache(ctx) }
+			first, second := storage, cache
+			if name == "cache first" {
+				first, second = cache, storage
+			}
+			if err := first(); err != nil {
+				t.Fatal(err)
+			}
+			assertActive("cached.example")
+			if err := second(); err != nil {
+				t.Fatal(err)
+			}
+			// A cache flush removes the entry only. With storage flushed
+			// first, the snapshot reloaded between flushes stays active.
+			if name == "storage first" {
+				assertActive("cached.example")
+			} else {
+				assertActive("yopmail.com")
+			}
+			if err := d.Bootstrap(ctx); err != nil {
+				t.Fatal(err)
+			}
+			assertActive("yopmail.com")
+			if d.IsDisposable(ctx, "a@cached.example") || d.IsDisposable(ctx, "a@stored.example") {
+				t.Fatal("a flushed list survived bootstrap")
+			}
+		})
 	}
 }

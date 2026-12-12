@@ -6,34 +6,93 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/idna"
 )
 
-// scanMatches is PHP's algorithm over the port's keys: the domain's key against every entry's
-// key, exactly, and with subdomain matching the key of every part of the domain after a dot
-// against every entry's key. A valid name gives the parts of its ASCII form; a rejected name
-// gives the parts of its own text, as it is spelled. It walks the list; the implementation uses
-// a set and the keys of the parents.
-func scanMatches(entries []string, domain string, includeSubdomains bool) bool {
-	keys := candidateKeys(domain)
-	if !includeSubdomains || len(keys) == 0 {
-		return slices.ContainsFunc(entries, func(entry string) bool {
-			return slices.ContainsFunc(entryKeys(entry), func(key string) bool { return slices.Contains(keys, key) })
-		})
-	}
-	var parents []string
-	if text := keys[0]; !strings.HasPrefix(text, fallbackPrefix) {
-		parents = parentKeys(text)
-	} else {
-		parents = parentKeys(domain)
-	}
-	for _, entry := range entries {
-		for _, key := range slices.Concat(keys, parents) {
-			if slices.Contains(entryKeys(entry), key) {
-				return true
-			}
+// These identities come from the matching contract. They pin mappings the
+// scan below would otherwise share with the implementation.
+func TestMatchingKeyIdentities(t *testing.T) {
+	for _, test := range []struct {
+		input   string
+		key     []string
+		parents []string
+	}{
+		{"MAIL。Example．", []string{"mail.example"}, []string{"example"}},
+		{"bücher.example", []string{"xn--bcher-kva.example"}, []string{"example"}},
+		{"bad_.İ.example", []string{"~bad_.i.example"}, []string{"xn--i-9bb.example", "example"}},
+		{"x.example..", nil, nil},
+		{strings.Repeat("İ", 60) + ".example", []string{"~" + strings.Repeat("i", 60) + ".example"}, []string{"example"}},
+	} {
+		if got := candidateKeys(test.input); !slices.Equal(got, test.key) {
+			t.Errorf("candidate keys of %q = %q, want %q", test.input, got, test.key)
+		}
+		if got := entryKeys(test.input); !slices.Equal(got, test.key) {
+			t.Errorf("entry keys of %q = %q, want %q", test.input, got, test.key)
+		}
+		if got := parentKeys(test.input); !slices.Equal(got, test.parents) {
+			t.Errorf("parent keys of %q = %q, want %q", test.input, got, test.parents)
 		}
 	}
-	return false
+}
+
+// The scan uses the IDNA tables but builds keys independently of the indexed
+// implementation. A key records its kind separately from the spelling.
+type scanKey struct {
+	text     string
+	rejected bool
+}
+
+var scanIDNA = idna.New(idna.MapForLookup(), idna.StrictDomainName(true),
+	idna.ValidateLabels(true), idna.VerifyDNSLength(true), idna.BidiRule())
+
+func scanIdentity(name string) (scanKey, bool) {
+	const rootDots = ".。．｡"
+	trimmed := strings.TrimRight(name, rootDots)
+	if trimmed != name {
+		// Exactly one root-dot rune is allowed.
+		if len([]rune(name[len(trimmed):])) != 1 {
+			return scanKey{}, false
+		}
+	}
+	if trimmed == "" || len(trimmed) > 4096 {
+		return scanKey{}, false
+	}
+	if ascii, err := scanIDNA.ToASCII(trimmed); err == nil && ascii != "" && !strings.HasSuffix(ascii, ".") {
+		return scanKey{text: ascii}, true
+	}
+	text := strings.ToLower(trimmed)
+	return scanKey{text: text, rejected: true}, len(text) <= 252
+}
+
+// scanMatches walks the list and each parent in turn. Parent labels of a
+// rejected name are read from its original spelling.
+func scanMatches(entries []string, domain string, includeSubdomains bool) bool {
+	key, ok := scanIdentity(domain)
+	if !ok {
+		return false
+	}
+	keys := []scanKey{key}
+	if includeSubdomains {
+		parent := key.text
+		if key.rejected {
+			parent = strings.TrimRight(domain, ".。．｡")
+		}
+		for {
+			_, rest, found := strings.Cut(parent, ".")
+			if !found {
+				break
+			}
+			if k, ok := scanIdentity(rest); ok {
+				keys = append(keys, k)
+			}
+			parent = rest
+		}
+	}
+	return slices.ContainsFunc(entries, func(entry string) bool {
+		k, ok := scanIdentity(entry)
+		return ok && slices.Contains(keys, k)
+	})
 }
 
 // For any list and any address, IsDisposable equals the scan over the keys.
@@ -62,15 +121,15 @@ func FuzzIsDisposable(f *testing.F) {
 			t.Fatal(err)
 		}
 		ctx := context.Background()
-		domain, ok := emailDomain(email)
-		if !ok {
+		at := strings.LastIndex(email, "@")
+		if at < 0 || at == len(email)-1 {
 			if d.IsDisposable(ctx, email) {
 				t.Fatalf("IsDisposable(%q) is true without a domain", email)
 			}
 			return
 		}
 		got := d.IsDisposable(ctx, email)
-		if want := len(email) <= MaxEmailBytes && scanMatches(entries, domain, includeSubdomains); got != want {
+		if want := len(email) <= MaxEmailBytes && scanMatches(entries, email[at+1:], includeSubdomains); got != want {
 			t.Fatalf("IsDisposable(%q) over %q with subdomains %v = %v; the scan gives %v", email, entries, includeSubdomains, got, want)
 		}
 		if loaded := d.Domains(ctx); !slices.Equal(loaded, entries) {
@@ -112,7 +171,7 @@ func FuzzMXHostKeys(f *testing.F) {
 				continue
 			}
 			host := strings.TrimRight(raw, ".")
-			if !slices.Contains(candidateKeys(host), "front.example") {
+			if k, ok := scanIdentity(host); !ok || k != (scanKey{text: "front.example"}) {
 				want = scanMatches(entries, host, true)
 			}
 		}

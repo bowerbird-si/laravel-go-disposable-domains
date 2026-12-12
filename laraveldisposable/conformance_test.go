@@ -1,9 +1,12 @@
 package laraveldisposable_test
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"os"
@@ -36,14 +39,13 @@ type conformanceCase struct {
 	Expected map[string]any `json:"expected"`
 }
 
-// commandDescription is PHP's description of disposable:update.
-const commandDescription = "Updates to the latest disposable email domains list"
-
 // sourcesDir holds copies of the owner's local source files (its conformance/cases/sources).
 const sourcesDir = "../testdata/sources/"
 
 func TestConformance(t *testing.T) {
 	seen := map[string]bool{}
+	type tally struct{ equal, different int }
+	counts := map[string]tally{}
 	entries, err := os.ReadDir("../testdata/conformance")
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +74,14 @@ func TestConformance(t *testing.T) {
 			t.Run(c.ID, func(t *testing.T) {
 				got := normalise(t, runCase(t, c))
 				known, recordedBefore := recorded[c.ID]
+				mode := comparisonMode(c)
+				count := counts[mode]
+				if jsonEqual(got, c.Expected) {
+					count.equal++
+				} else {
+					count.different++
+				}
+				counts[mode] = count
 				switch {
 				case jsonEqual(got, c.Expected):
 					if recording {
@@ -89,6 +99,10 @@ func TestConformance(t *testing.T) {
 			})
 		}
 	}
+	for _, mode := range []string{"observed", "structural", "adapted"} {
+		count := counts[mode]
+		t.Logf("%s comparisons: %d equal, %d different", mode, count.equal, count.different)
+	}
 	if recording {
 		record(t, recorded, seen)
 		return
@@ -98,6 +112,28 @@ func TestConformance(t *testing.T) {
 			t.Errorf("%s records %s, which is not a fixture case", differenceFile, id)
 		}
 	}
+}
+
+// comparisonMode identifies cases that translate a PHP-only API or use substitute input.
+func comparisonMode(c conformanceCase) string {
+	switch c.Input["op"] {
+	case "config_defaults", "provider_binding", "provider_publish_paths", "composer_discovery",
+		"provider_boot", "rule_set_parameters":
+		return "structural"
+	case "mx_memoization", "cache_disabled":
+		return "adapted"
+	case "command_update":
+		switch c.ID {
+		case "command-update-non-array-sources-fails", "command-update-invalid-fetcher-fails",
+			"command-update-fetch-failure-preserves-storage", "command-update-legacy-source-fallback":
+			return "adapted"
+		}
+	case "validate":
+		if _, ok := c.Input["rule"]; ok {
+			return "adapted"
+		}
+	}
+	return "observed"
 }
 
 // differenceFile lists, per fixture case, why the port answers differently from PHP and what
@@ -112,7 +148,7 @@ type difference struct {
 
 var differenceReasons = map[string]string{
 	"config-defaults":                                      "Structural comparison: PHP names a fetcher class; the port's default fetcher is a value of the Fetcher type, and the runner reports that type's name.",
-	"config-provider-binding":                              "Structural comparison: PHP resolved a container alias and a class name to one object. The port registers the service once as *disposable.Domains and From(ctx) is its only binding, so the runner reads that same service for both.",
+	"config-provider-binding":                              "Structural comparison: PHP resolved a container alias and a class name to one object. The port registers the service once as *disposable.Domains so the runner compares typed service resolution and From(ctx).",
 	"config-provider-publish-tag":                          "Laravel for Go has no config file to publish: the settings come from environment variables.",
 	"config-provider-composer-discovery":                   "Laravel for Go has no provider auto-discovery: the application lists the package in laravel.Options.Packages.",
 	"config-provider-boot":                                 "Laravel for Go has no string rule names to extend; the typed Indisposable rule takes the place of the string rule.",
@@ -136,6 +172,7 @@ var differenceReasons = map[string]string{
 	"matching-trailing-dot-domain":                         "One trailing root dot is removed before matching; PHP compared the dot.",
 	"matching-unicode-idn-equivalent":                      "The domain is normalised to its ASCII form; PHP only lower-cased it.",
 	"mx-memoization-and-resolver-reset":                    "Adapted comparison: MX answers are not memoised, and the resolver is fixed at construction, so another resolver means another service.",
+	"cache-disabled-skips-cache":                           "A competing cache entry is seeded by the runner. The disabled adapter leaves it untouched and uses the bundled list.",
 	"cache-save-and-flush":                                 "SaveToCache refuses an empty list with an error; PHP ignored it. The cached list stays in both.",
 	"cache-empty-array-recovered":                          "Loads never refill the cache; PHP's bootstrap stored the storage list there.",
 	"cache-invalid-string-recovered":                       "Loads never refill the cache; PHP's bootstrap stored the storage list there.",
@@ -152,7 +189,7 @@ var differenceReasons = map[string]string{
 	"validation-rule-object-disposable-default-message":    "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
 	"validation-string-rule-disposable":                    "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
 	"validation-uppercase-listed-domain":                   "The rule carries DefaultMessage, an English sentence, where PHP reported the translation key validation.indisposable.",
-	"validation-rule-set-parameters-variants":              "Structural comparison: Laravel for Go rules take typed options, so InspectMXRecords() is the only parameter. It returns a copy of the rule, and the runner reports that option where PHP listed its parameter forms.",
+	"validation-rule-set-parameters-variants":              "Structural comparison: Laravel for Go rules take typed options, so InspectMXRecords() is the only parameter. It returns a copy of the rule, and the runner compares its result with the base rule before and after the call.",
 }
 
 // record writes the differences with their reasons, sorted by case.
@@ -306,9 +343,12 @@ func verdict(ctx context.Context, d *disposable.Domains, email string) map[strin
 }
 
 // cachedList reads the list the application's default cache holds, or nil.
-func cachedList(ctx context.Context) []string {
+func cachedList(ctx context.Context) any {
 	value, ok, err := cache.Get[[]string](ctx, disposable.DefaultCacheKey)
-	if err != nil || !ok {
+	if err != nil {
+		return map[string]string{"error": "cache read or decode failed"}
+	}
+	if !ok {
 		return nil
 	}
 	return value
@@ -345,14 +385,10 @@ func fileContents(t *testing.T, path string) any {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var value any
-	if err := json.Unmarshal(data, &value); err != nil {
+	if !json.Valid(data) {
 		return string(data)
 	}
-	if list, ok := value.([]any); ok {
-		return strList(stringsOf(list))
-	}
-	return value
+	return json.RawMessage(data)
 }
 
 func fileExists(path string) bool {
@@ -385,21 +421,26 @@ func runCase(t *testing.T, c conformanceCase) map[string]any {
 		app, _ := newApp(t, nil)
 		d := laraveldisposable.From(scoped(app))
 		cfg := laraveldisposable.DefaultConfig(config.NewEnv(nil), app.Config().App)
+		// Fetch constructs the default lazily with the same constructor.
+		fetcher, err := disposable.NewDefaultFetcher()
+		if err != nil {
+			t.Fatal(err)
+		}
 		return map[string]any{
 			"sources":                          strList(d.Sources()),
-			"fetcher":                          "*disposable.DefaultFetcher",
+			"fetcher":                          fmt.Sprintf("%T", fetcher),
 			"storage_relative_to_storage_path": strings.TrimPrefix(d.StoragePath(), app.Config().App.StoragePath()+string(os.PathSeparator)),
 			"whitelist":                        strList(d.Whitelist()),
 			"include_subdomains":               d.IncludeSubdomains(),
-			"cache":                            map[string]any{"enabled": cfg.Cache, "store": "default", "key": d.CacheKey()},
+			"cache":                            map[string]any{"enabled": cfg.Cache, "store": cmp.Or(cfg.CacheStore, app.Config().Cache.Store), "key": d.CacheKey()},
 		}
 	case "provider_binding":
 		app, _ := newApp(t, nil)
 		sctx := scoped(app)
-		byType, byFacade := laraveldisposable.From(sctx), laraveldisposable.From(sctx)
+		byType, byFacade := laravel.ServicesOf[*disposable.Domains](sctx), laraveldisposable.From(sctx)
 		return map[string]any{
-			"alias_class":   "*disposable.Domains",
-			"class_class":   "*disposable.Domains",
+			"alias_class":   fmt.Sprintf("%T", byFacade),
+			"class_class":   fmt.Sprintf("%T", byType),
 			"same_instance": byType == byFacade,
 		}
 	case "facade_check":
@@ -438,29 +479,45 @@ func runCase(t *testing.T, c conformanceCase) map[string]any {
 		d := core(t, in)
 		return map[string]any{"domains_count": len(d.Domains(ctx)), "yopmail_disposable": d.IsDisposable(ctx, "example@yopmail.com")}
 	case "provider_publish_paths":
-		return map[string]any{"publishes": nil}
+		app, _ := newApp(t, noCache)
+		_, exit := runCommand(t, app, "vendor:publish", "disposable-email")
+		return map[string]any{"publish_exit_code": exit}
 	case "composer_discovery":
-		return map[string]any{"providers": []string{}}
+		cfg := laraveltest.Config()
+		cfg.App.BasePath = t.TempDir()
+		app, err := laravel.New(laravel.Options{Config: cfg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { app.Close() })
+		return map[string]any{"command_discovered": updateDescription(t, app) != ""}
 	case "provider_boot":
 		app, _ := newApp(t, noCache)
 		sctx := scoped(app)
-		listing, _ := runCommand(t, app, "list")
-		help, _ := runCommand(t, app, "disposable:update", "--help")
-		if !strings.Contains(help, commandDescription) {
-			t.Fatalf("the command's help does not name its description: %s", help)
-		}
+		description := updateDescription(t, app)
+		// The framework's field builder takes typed rules. There is no string
+		// registration to query, so report the actual rule type and its behavior.
+		typedRule := laraveldisposable.Indisposable{}
 		return map[string]any{
-			"string_rule_registered": false,
-			"clean_passes":           passes(t, sctx, "example@gmail.com", laraveldisposable.Indisposable{}),
-			"disposable_passes":      passes(t, sctx, "example@yopmail.com", laraveldisposable.Indisposable{}),
-			"command_registered":     strings.Contains(listing, "disposable:update"),
-			"command_description":    commandDescription,
+			"rule_type":           fmt.Sprintf("%T", typedRule),
+			"clean_passes":        passes(t, sctx, "example@gmail.com", typedRule),
+			"disposable_passes":   passes(t, sctx, "example@yopmail.com", typedRule),
+			"command_registered":  description != "",
+			"command_description": description,
 		}
 	case "bundled_summary":
 		app, _ := newApp(t, noCache)
 		domains := laraveldisposable.From(scoped(app)).Domains(scoped(app))
+		raw, err := os.ReadFile("../data/domains.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bundled, err := disposable.Parse(raw)
+		if err != nil || !slices.Equal(domains, bundled) {
+			t.Fatalf("the loaded list differs from the bundled bytes: %v", err)
+		}
 		return map[string]any{
-			"count": len(domains), "sha256": disposable.BundledSHA256,
+			"count": len(domains), "sha256": fmt.Sprintf("%x", sha256.Sum256(raw)),
 			"contains_yopmail": slices.Contains(domains, "yopmail.com"), "contains_mailinator": slices.Contains(domains, "mailinator.com"),
 			"contains_mail_mailinator": slices.Contains(domains, "mail.mailinator.com"), "contains_punycode_yahoo": slices.Contains(domains, "account.xn--yaho-sqa.com"),
 			"contains_gmail": slices.Contains(domains, "gmail.com"),
@@ -556,6 +613,7 @@ func runCase(t *testing.T, c conformanceCase) map[string]any {
 	case "cache_disabled":
 		app, _ := newApp(t, noCache)
 		sctx := scoped(app)
+		putCache(t, sctx, []string{"competing.example"})
 		return map[string]any{"cache_entry": cachedList(sctx), "contains_yopmail": slices.Contains(laraveldisposable.From(sctx).Domains(sctx), "yopmail.com")}
 	case "cache_save_and_flush":
 		app, _ := newApp(t, nil)
@@ -642,7 +700,17 @@ func runCase(t *testing.T, c conformanceCase) map[string]any {
 	case "validate":
 		return runValidate(t, in)
 	case "rule_set_parameters":
-		return map[string]any{"typed_rule": "Indisposable{}.InspectMXRecords()"}
+		app, _ := newApp(t, noCache, func(cfg *laraveldisposable.Config) {
+			cfg.MXResolver = disposable.MXResolverFunc(func(context.Context, string) ([]*net.MX, error) {
+				return []*net.MX{{Host: "yopmail.com."}}, nil
+			})
+		})
+		base := laraveldisposable.Indisposable{}
+		return map[string]any{
+			"default":           !passes(t, scoped(app), "a@front.example", base),
+			"inspect_mx":        !passes(t, scoped(app), "a@front.example", base.InspectMXRecords()),
+			"base_after_option": !passes(t, scoped(app), "a@front.example", base),
+		}
 	}
 	t.Fatalf("unknown op %v", in["op"])
 	return nil
@@ -657,6 +725,20 @@ type namedStorePackage struct {
 func (p namedStorePackage) Register(app *laravel.Registrar) error {
 	app.CacheStore(p.name, p.store)
 	return nil
+}
+
+// updateDescription reads the command description from the live application's command list.
+func updateDescription(t *testing.T, app *laravel.App) string {
+	output, code := runCommand(t, app, "list")
+	if code != 0 {
+		t.Fatalf("listing commands: exit %d: %s", code, output)
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "disposable:update "); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return ""
 }
 
 // runUpdate replays a disposable:update case and reports the end state as PHP's generator
@@ -712,7 +794,7 @@ func runUpdate(t *testing.T, in map[string]any) map[string]any {
 		// A configuration PHP rejects at run time is rejected here at construction: no
 		// application starts, so no list is in use. The file is inspected all the same.
 		return map[string]any{
-			"description": commandDescription, "exit_code": nil,
+			"description": nil, "exit_code": nil,
 			"exception_class": "rejected at construction", "exception_message": err.Error(),
 			"output_lines": []string{}, "storage_exists": fileExists(path), "storage_contents": fileContents(t, path),
 			"active_domains_count": nil, "active_domains": nil,
@@ -721,7 +803,7 @@ func runUpdate(t *testing.T, in map[string]any) map[string]any {
 	output, code := runCommand(t, app, "disposable:update")
 	active := laraveldisposable.From(scoped(app)).Domains(scoped(app))
 	return map[string]any{
-		"description":          commandDescription,
+		"description":          updateDescription(t, app),
 		"exit_code":            code,
 		"exception_class":      nil,
 		"exception_message":    nil,
