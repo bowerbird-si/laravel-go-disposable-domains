@@ -9,7 +9,7 @@ checks without Laravel.
 go get github.com/bowerbird-si/laravel-go-disposable-domains@v0.2.0
 ```
 
-The module needs Go 1.27. The Laravel adapter requires `go.laravel.com` v0.3.0.
+The module needs Go 1.27. The Laravel adapter requires `go.laravel.com` v0.4.0.
 
 The module has two packages:
 
