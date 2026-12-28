@@ -6,10 +6,10 @@ checks without Laravel.
 ## Install
 
 ```sh
-go get github.com/bowerbird-si/laravel-go-disposable-domains@v0.2.0
+go get github.com/bowerbird-si/laravel-go-disposable-domains@v0.4.0
 ```
 
-The module needs Go 1.27. The Laravel adapter requires `go.laravel.com` v0.4.0.
+The module needs Go 1.27. The Laravel adapter requires `go.laravel.com` v0.7.0.
 
 The module has two packages:
 

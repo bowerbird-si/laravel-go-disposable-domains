@@ -15,7 +15,7 @@ are there as in PHP. The checks also work without Laravel, from the framework-fr
 ## Quick start
 
 ```sh
-go get github.com/bowerbird-si/laravel-go-disposable-domains@v0.2.0
+go get github.com/bowerbird-si/laravel-go-disposable-domains@v0.4.0
 ```
 
 Install the package and put the `Indisposable` rule on the email field:
@@ -200,7 +200,7 @@ dense slice, where PHP's `getDomains()` keeps the gaps left by the whitelist.
 ## Installation and configuration
 
 ```sh
-go get github.com/bowerbird-si/laravel-go-disposable-domains@v0.2.0
+go get github.com/bowerbird-si/laravel-go-disposable-domains@v0.4.0
 ```
 
 Add `laraveldisposable.New()` to `laravel.Options.Packages`. Settings come from environment variables, or
@@ -253,7 +253,7 @@ inspection and the framework-free package.
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-disposable-domains` | `go.laravel.com` v0.4.0 | v0.4.0 | v0.4.0 | 1.27 |
+| `github.com/bowerbird-si/laravel-go-disposable-domains` | `go.laravel.com` v0.7.0 | v0.7.0 | v0.7.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
